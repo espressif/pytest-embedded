@@ -96,7 +96,7 @@ Some test scenarios require multiple physical devices or emulators, such as mast
 Enable Multi-DUT mode with ``--count <N>``
 ==========================================
 
-When ``--count`` is greater than 1, fixtures such as ``dut`` and ``app`` become tuples of instances.
+When ``--count`` is greater than 1, most fixtures (such as ``app``) become tuples of instances. The ``dut`` fixture is special: instead of a plain tuple, it becomes a :class:`~pytest_embedded.group.DutGroup` — a transparent proxy that supports indexing, iteration, and **parallel method calls** across all DUTs (see :ref:`multi-dut-synchronization` for details).
 
 Use the pipe character (``|``) to provide distinct options for each DUT.
 
@@ -108,7 +108,7 @@ Use the pipe character (``|``) to provide distinct options for each DUT.
      --app-path path/to/master|path/to/slave \
      --port /dev/ttyUSB0|/dev/ttyUSB1
 
-In your test function:
+In your test function, you can access individual DUTs by index or call methods directly on ``dut`` to run them in parallel:
 
 .. code:: python
 
@@ -118,6 +118,9 @@ In your test function:
 
        master.write(b"ping\n")
        slave.expect("received ping")
+
+       # Or use the group directly for parallel operations:
+       dut.expect_exact("[DONE]", timeout=10)
 
 Single values apply to all DUTs
 ===============================
