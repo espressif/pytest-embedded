@@ -43,8 +43,17 @@ DUT_GLOBAL_INDEX = 0
 # It helps to obtain the necessary information for a custom DUT, such as '_meta', '_services', and 'test_case_name'.
 PARAMETRIZED_FIXTURES_CACHE = {}
 
+# Active pytest FixtureRequest for the current test, used to lazily resolve optional fixtures like `mute_patterns`
+# inside `DutFactory.create()` without invoking them for tests that never create a DUT.
+_ACTIVE_FIXTURE_REQUEST: t.Any = None
+
 
 _STDOUT_LOCK = None
+
+
+def set_active_fixture_request(request: t.Any) -> None:
+    global _ACTIVE_FIXTURE_REQUEST
+    _ACTIVE_FIXTURE_REQUEST = request
 
 
 def set_stdout_lock(lock) -> None:
@@ -52,10 +61,135 @@ def set_stdout_lock(lock) -> None:
     _STDOUT_LOCK = lock
 
 
+def _normalize_mute_patterns(
+    mute_patterns: t.Iterable[tuple[str, str]] | None,
+) -> tuple[tuple[str, str], ...]:
+    if not mute_patterns:
+        return ()
+    if isinstance(mute_patterns, str | bytes):
+        raise ValueError('mute_patterns must be a sequence of (start, end) string pairs, not a bare string.')
+    normalized: list[tuple[str, str]] = []
+    for pair in mute_patterns:
+        if isinstance(pair, str | bytes):
+            raise ValueError(
+                f'Invalid mute_patterns entry {pair!r}: expected a (start, end) pair of non-empty strings.'
+            )
+        try:
+            start, end = pair
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f'Invalid mute_patterns entry {pair!r}: expected a (start, end) pair of non-empty strings.'
+            ) from exc
+        if not isinstance(start, str) or not isinstance(end, str) or not start or not end:
+            raise ValueError(f'Invalid mute_patterns entry {pair!r}: start and end must both be non-empty strings.')
+        normalized.append((start, end))
+    return tuple(normalized)
+
+
+class _PatternMuteFilter:
+    """Streaming filter that suppresses text between ``(start, end)`` marker pairs."""
+
+    def __init__(self, patterns: tuple[tuple[str, str], ...]) -> None:
+        self._patterns = patterns
+        self._start_patterns = tuple(start for start, _ in patterns)
+        self._active_pair: tuple[str, str] | None = None
+        self._buf = ''
+        self._at_line_start = True
+        self._muted_started_at_line_start = True
+        self._eat_newline = False
+
+    @staticmethod
+    def _longest_prefix_suffix(text: str, patterns: tuple[str, ...]) -> int:
+        if not text:
+            return 0
+        max_hold = 0
+        text_len = len(text)
+        for pat in patterns:
+            limit = min(text_len, len(pat) - 1)
+            for length in range(limit, max_hold, -1):
+                if text.endswith(pat[:length]):
+                    max_hold = length
+                    break
+        return max_hold
+
+    def _emit(self, out: list[str], text: str) -> None:
+        if text:
+            out.append(text)
+            self._at_line_start = text.endswith('\n')
+
+    def feed(self, chunk: str) -> str:
+        self._buf += chunk
+        out: list[str] = []
+
+        while True:
+            if self._eat_newline:
+                if not self._buf:
+                    break
+                if self._buf.startswith('\r\n'):
+                    self._buf = self._buf[2:]
+                    self._eat_newline = False
+                elif self._buf.startswith('\n'):
+                    self._buf = self._buf[1:]
+                    self._eat_newline = False
+                elif self._buf == '\r':
+                    # Wait for the next chunk to determine whether '\n' follows.
+                    break
+                else:
+                    self._eat_newline = False
+
+            if self._active_pair is None:
+                best_idx = -1
+                best_pair: tuple[str, str] | None = None
+                for pair in self._patterns:
+                    idx = self._buf.find(pair[0])
+                    if idx != -1 and (best_idx == -1 or idx < best_idx):
+                        best_idx = idx
+                        best_pair = pair
+
+                if best_pair is not None:
+                    self._emit(out, self._buf[:best_idx])
+                    self._muted_started_at_line_start = self._at_line_start
+                    self._active_pair = best_pair
+                    self._buf = self._buf[best_idx + len(best_pair[0]) :]
+                    continue
+
+                hold = self._longest_prefix_suffix(self._buf, self._start_patterns)
+                if hold:
+                    self._emit(out, self._buf[:-hold])
+                    self._buf = self._buf[-hold:]
+                else:
+                    self._emit(out, self._buf)
+                    self._buf = ''
+                break
+
+            _, end_pat = self._active_pair
+            idx = self._buf.find(end_pat)
+            if idx != -1:
+                self._buf = self._buf[idx + len(end_pat) :]
+                self._active_pair = None
+                if self._muted_started_at_line_start:
+                    self._eat_newline = True
+                continue
+
+            hold = self._longest_prefix_suffix(self._buf, (end_pat,))
+            self._buf = self._buf[-hold:] if hold else ''
+            break
+
+        return ''.join(out)
+
+
 def _listen(
-    q: MessageQueue, filepath: str, with_timestamp: bool = True, count: int = 1, total: int = 1, _stdout_lock=None
+    q: MessageQueue,
+    filepath: str,
+    with_timestamp: bool = True,
+    count: int = 1,
+    total: int = 1,
+    _stdout_lock=None,
+    mute_event=None,
+    mute_patterns: t.Iterable[tuple[str, str]] = (),
 ) -> None:
-    shall_add_prefix = True
+    normalized_patterns = _normalize_mute_patterns(mute_patterns)
+    pattern_filter = _PatternMuteFilter(normalized_patterns) if normalized_patterns else None
     _pending = ''
     while True:
         msg = q.get()
@@ -70,6 +204,17 @@ def _listen(
         if not _s:
             continue
 
+        # Always advance pattern_filter even while mute_event is set so
+        # start/end marker state stays in sync with the serial stream.
+        visible = pattern_filter.feed(_s) if pattern_filter is not None else _s
+
+        if mute_event is not None and mute_event.is_set():
+            _pending = ''
+            continue
+
+        if not visible:
+            continue
+
         prefix = ''
         if total > 1:
             prefix = f'[dut-{count}] '
@@ -77,32 +222,42 @@ def _listen(
         if with_timestamp:
             prefix = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + ' ' + prefix
 
-        if shall_add_prefix:
-            _s = prefix + _s
-
-        _s = _s.replace('\r\n', '\n')  # remove extra \r. since multi-dut \r would mess up the log
-        if _s.endswith('\n'):  # complete line
-            shall_add_prefix = True
-            _s = _s[:-1].replace('\n', '\n' + prefix) + '\n'
+        visible = visible.replace('\r\n', '\n')  # remove extra \r. since multi-dut \r would mess up the log
+        if '\n' in visible:
+            head, tail = visible.rsplit('\n', 1)
+            if not _pending:
+                head = prefix + head
+            head = head.replace('\n', '\n' + prefix)
             with _stdout_lock if _stdout_lock else contextlib.nullcontext():
-                _stdout.write(_pending + _s)
+                _stdout.write(_pending + head + '\n')
                 _stdout.flush()
-            _pending = ''
+            _pending = prefix + tail if tail else ''
         else:
-            shall_add_prefix = False
-            _s = _s.replace('\n', '\n' + prefix)
-            _pending += _s
+            if not _pending:
+                _pending = prefix + visible
+            else:
+                _pending += visible
 
 
 def _listener_gn(
-    msg_queue, _pexpect_logfile, with_timestamp, dut_index, dut_total, _stdout_lock=None
+    msg_queue,
+    _pexpect_logfile,
+    with_timestamp,
+    dut_index,
+    dut_total,
+    _stdout_lock=None,
+    _mute_event=None,
+    mute_patterns: t.Iterable[tuple[str, str]] = (),
 ) -> multiprocessing.Process:
     os.makedirs(os.path.dirname(_pexpect_logfile), exist_ok=True)
+    normalized_patterns = _normalize_mute_patterns(mute_patterns)
     kwargs = {
         'with_timestamp': with_timestamp,
         'count': dut_index,
         'total': dut_total,
         '_stdout_lock': _stdout_lock,
+        'mute_event': _mute_event,
+        'mute_patterns': normalized_patterns,
     }
 
     return _ctx.Process(
@@ -175,6 +330,7 @@ def _fixture_classes_and_options_fn(
     pexpect_proc,
     msg_queue,
     _meta,
+    _mute_event=None,
     **kwargs,
 ) -> ClassCliOptions:
     classes: dict[str, type] = {}
@@ -420,6 +576,7 @@ def _fixture_classes_and_options_fn(
                 'pexpect_logfile': _pexpect_logfile,
                 'test_case_name': test_case_name,
                 'meta': _meta,
+                '_mute_event': _mute_event,
             }
             if 'idf' in _services and 'esp' not in _services:
                 # esp,idf will use IdfDut, which based on IdfUnityDutMixin already
@@ -802,6 +959,7 @@ class DutFactory:
         skip_regenerate_image: bool | None = None,
         encrypt: bool | None = None,
         keyfile: str | None = None,
+        mute_patterns: t.Sequence[tuple[str, str]] | None = None,
     ):
         """
         Create a Device Under Test (DUT) object with customizable parameters.
@@ -855,6 +1013,8 @@ class DutFactory:
             skip_regenerate_image: Skip image regeneration flag.
             encrypt: Encryption flag.
             keyfile: Keyfile for encryption.
+            mute_patterns: Optional sequence of ``(start, end)`` string pairs to suppress from stdout.
+                When ``None``, inherits the active ``mute_patterns`` fixture.
 
         Returns:
             DUT object: The created Device Under Test object.
@@ -879,8 +1039,28 @@ class DutFactory:
             )
             logging.debug('You can get your custom DUT log file at the following path: %s.', _pexpect_logfile)
 
+            _mute_event = _ctx.Event()
+            layout.append(_mute_event)
+
+            if mute_patterns is None:
+                _raw_patterns = (
+                    _ACTIVE_FIXTURE_REQUEST.getfixturevalue('mute_patterns')
+                    if _ACTIVE_FIXTURE_REQUEST is not None
+                    else ()
+                )
+                _mute_patterns = _normalize_mute_patterns(_raw_patterns)
+            else:
+                _mute_patterns = _normalize_mute_patterns(mute_patterns)
+
             _listener = _listener_gn(
-                msg_queue, _pexpect_logfile, True, DUT_GLOBAL_INDEX, DUT_GLOBAL_INDEX + 1, _stdout_lock=_STDOUT_LOCK
+                msg_queue,
+                _pexpect_logfile,
+                True,
+                DUT_GLOBAL_INDEX,
+                DUT_GLOBAL_INDEX + 1,
+                _stdout_lock=_STDOUT_LOCK,
+                _mute_event=_mute_event,
+                mute_patterns=_mute_patterns,
             )
             layout.append(_listener)
 
@@ -940,6 +1120,7 @@ class DutFactory:
                 '_pexpect_logfile': _pexpect_logfile,
                 'pexpect_proc': pexpect_proc,
                 'msg_queue': msg_queue,
+                '_mute_event': _mute_event,
             }
 
             _fixture_classes_and_options = _fixture_classes_and_options_fn(**_kwargs)
