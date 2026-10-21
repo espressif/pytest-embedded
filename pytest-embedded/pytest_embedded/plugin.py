@@ -23,6 +23,7 @@ from _pytest.config import Config
 from _pytest.fixtures import (
     FixtureRequest,
 )
+from _pytest.junitxml import bin_xml_escape, mangle_test_address
 from _pytest.main import Session
 from _pytest.python import Function
 
@@ -903,7 +904,21 @@ def app_path(request: FixtureRequest, test_file_path: str, record_xml_attribute)
         for i, path in enumerate(report_paths):
             if path and (relative := relative_to_project_root(path, request.config.rootpath)):
                 report_paths[i] = relative
-    record_xml_attribute('app_path', '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0])
+    report_app_path = '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0]
+    record_xml_attribute('app_path', report_app_path)
+    if (
+        hasattr(request.config, 'workeroutput')
+        and request.config.option.xmlpath
+        and request.config.getini('junit_family') in ('xunit1', 'legacy')
+    ):
+        plugin = request.config.stash.get(_pytest_embedded_key, None)
+        if plugin is not None:
+            plugin._record_xdist_testcase_attr(
+                request.node.nodeid,
+                'app_path',
+                bin_xml_escape(report_app_path),
+                prefix=request.config.option.junitprefix,
+            )
     return res
 
 
@@ -1412,6 +1427,58 @@ _junit_merger_key = pytest.StashKey['JunitMerger']()
 _pytest_embedded_key = pytest.StashKey['PytestEmbedded']()
 _session_tempdir_key = pytest.StashKey['session_tempdir']()
 _junit_report_path_key = pytest.StashKey[str]()
+_XDIST_UNITY_REPORTS_KEY = 'pytest_embedded_unity_reports'
+_XDIST_TESTCASE_ATTRS_KEY = 'pytest_embedded_testcase_attrs'
+
+
+def _junit_testcase_key(nodeid: str, prefix: str | None = None) -> tuple[str, str]:
+    names = mangle_test_address(nodeid)
+    classnames = names[:-1]
+    if prefix:
+        classnames.insert(0, prefix)
+    return '.'.join(classnames), bin_xml_escape(names[-1])
+
+
+def _serialize_unity_reports(
+    session_tempdir: str,
+    pytest_case_names: dict[str, str],
+) -> list[dict[str, str]]:
+    reports = []
+    for path in sorted(find_by_suffix('.xml', session_tempdir)):
+        test_case_name = os.path.relpath(os.path.dirname(path), session_tempdir)
+        with open(path) as fr:
+            reports.append(
+                {
+                    'test_case_name': test_case_name,
+                    'pytest_case_name': pytest_case_names.get(test_case_name, test_case_name),
+                    'filename': os.path.basename(path),
+                    'xml': fr.read(),
+                }
+            )
+    return reports
+
+
+def _materialize_unity_reports(reports: list[dict[str, str]], output_dir: str) -> list[str]:
+    reports_by_path = {
+        (report['test_case_name'], report['filename']): report
+        for report in sorted(
+            reports,
+            key=lambda report: (
+                report['test_case_name'],
+                report['filename'],
+                report.get('worker_id', ''),
+            ),
+        )
+    }
+    paths = []
+    for report in reports_by_path.values():
+        test_case_dir = os.path.join(output_dir, report['test_case_name'])
+        os.makedirs(test_case_dir, exist_ok=True)
+        path = os.path.join(test_case_dir, report['filename'])
+        with open(path, 'w') as fw:
+            fw.write(report['xml'])
+        paths.append(path)
+    return paths
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
@@ -1476,6 +1543,19 @@ class PytestEmbedded:
         self.check_duplicates = check_duplicates
         self.prettify_junit_report = prettify_junit_report
         self.add_target_as_marker_with_amount = add_target_as_marker_with_amount
+        self._xdist_unity_reports: list[dict[str, str]] = []
+        self._xdist_testcase_attrs: dict[tuple[str, str], dict[str, str]] = {}
+        self._pytest_case_names: dict[str, str] = {}
+
+    def _record_xdist_testcase_attr(
+        self,
+        nodeid: str,
+        attr_name: str,
+        attr_value: str,
+        prefix: str | None = None,
+    ) -> None:
+        key = _junit_testcase_key(nodeid, prefix)
+        self._xdist_testcase_attrs.setdefault(key, {})[attr_name] = attr_value
 
     @staticmethod
     def _raise_dut_failed_cases_if_exists(duts: t.Iterable[Dut]) -> None:
@@ -1598,6 +1678,10 @@ class PytestEmbedded:
 
     @pytest.hookimpl(trylast=True)
     def pytest_runtest_call(self, item: Function):
+        test_case_name = item.funcargs.get('test_case_name')
+        if isinstance(test_case_name, str):
+            self._pytest_case_names[test_case_name] = item.name
+
         all_duts: list[Dut] = []
 
         # Check DUTs created by fixture
@@ -1632,13 +1716,53 @@ class PytestEmbedded:
                 cases.append(UnityCase(name, {'PASS': 'passed', 'FAIL': 'failed', 'IGNORE': 'skipped'}[case.result]))
         item.stash[UnityCasesStashKey] = cases
 
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: t.Any) -> None:
+        worker_id = node.gateway.id
+        workeroutput = getattr(node, 'workeroutput', {})
+        for report in workeroutput.get(_XDIST_UNITY_REPORTS_KEY, []):
+            self._xdist_unity_reports.append({**report, 'worker_id': worker_id})
+        for entry in workeroutput.get(_XDIST_TESTCASE_ATTRS_KEY, []):
+            key = (entry['classname'], entry['name'])
+            self._xdist_testcase_attrs.setdefault(key, {}).update(entry['attrs'])
+
     @pytest.hookimpl(trylast=True)  # combine all possible junit reports should be the last step
     def pytest_sessionfinish(self, session: Session, exitstatus: int) -> None:
         modifier: JunitMerger = session.config.stash[_junit_merger_key]
         _stash_session_tempdir = session.config.stash.get(_session_tempdir_key, None)
         _stash_junit_report_path = session.config.stash.get(_junit_report_path_key, None)
+
+        if hasattr(session.config, 'workeroutput'):
+            if _stash_junit_report_path:
+                if _stash_session_tempdir is not None:
+                    session.config.workeroutput[_XDIST_UNITY_REPORTS_KEY] = _serialize_unity_reports(
+                        _stash_session_tempdir,
+                        self._pytest_case_names,
+                    )
+                if self._xdist_testcase_attrs:
+                    session.config.workeroutput[_XDIST_TESTCASE_ATTRS_KEY] = [
+                        {'classname': classname, 'name': name, 'attrs': attrs}
+                        for (classname, name), attrs in self._xdist_testcase_attrs.items()
+                    ]
+            return
+
+        if self._xdist_testcase_attrs:
+            modifier.apply_testcase_attrs(self._xdist_testcase_attrs, write=not self._xdist_unity_reports)
+
         if _stash_session_tempdir is not None:
             modifier.merge(sorted(find_by_suffix('.xml', _stash_session_tempdir)), _stash_session_tempdir)
+        elif self._xdist_unity_reports:
+            with tempfile.TemporaryDirectory(prefix='pytest-embedded-junit-') as tempdir:
+                test_case_name_aliases = {
+                    report['test_case_name']: report.get('pytest_case_name', report['test_case_name'])
+                    for report in self._xdist_unity_reports
+                }
+                modifier.merge(
+                    _materialize_unity_reports(self._xdist_unity_reports, tempdir),
+                    tempdir,
+                    copy_parent_attrs=True,
+                    test_case_name_aliases=test_case_name_aliases,
+                )
 
         if _stash_junit_report_path:
             # before we only modified the junit report generated by the unity test cases
