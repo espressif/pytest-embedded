@@ -484,6 +484,6 @@ Example:
 
 Behavior details:
 
--  Only absolute paths inside pytest's ``rootdir`` are converted to relative paths; paths outside ``rootdir`` and already-relative paths remain unchanged.
+-  Absolute paths inside pytest's ``rootdir`` are converted to relative paths. For Unity cases, relative compiler ``__FILE__`` paths are resolved against that DUT's build directory and converted when the source file exists inside ``rootdir``. Paths outside ``rootdir`` and unresolved relative paths remain unchanged.
 -  The ``app_path`` fixture itself still returns the original path.
 -  For ESP-IDF compiler-generated paths starting with ``/IDF/``, set the ``IDF_PATH`` environment variable so they can be resolved against ``rootdir``.

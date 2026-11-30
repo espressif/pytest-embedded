@@ -1621,6 +1621,18 @@ class PytestEmbedded:
         cases: list[UnityCase] = []
         for dut in all_duts:
             for case in dut.testsuite.testcases:
+                if _junit_path_relative_to_root(item.config) and dut.app.binary_path:
+                    if (source_file := case.attrs.get('file')) and not Path(source_file).is_absolute():
+                        # Relative __FILE__ values are based on the compiler's build directory.
+                        source_path = (Path(dut.app.binary_path) / source_file).resolve()
+                        if source_path.is_file():
+                            try:
+                                file = str(source_path.relative_to(item.config.rootpath.resolve()))
+                                case.attrs['file'] = file
+                                if case._xml is not None:
+                                    case._xml.set('file', file)
+                            except ValueError:
+                                pass
                 name = item.config.hook.pytest_custom_unity_case_name(item=item, case_name=case.name)
                 if name is None:
                     name = case.name
