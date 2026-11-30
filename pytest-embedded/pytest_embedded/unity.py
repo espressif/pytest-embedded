@@ -11,7 +11,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 
-from .utils import to_str
+from .utils import relative_to_project_root, to_str
 
 UNITY_BASIC_REGEX = re.compile(
     #        foo.c:          100:        test_case:                FAIL           :Expected 2 was 1
@@ -213,21 +213,51 @@ class TestSuite:
         self._xml = testsuite
         return self._xml
 
-    def dump(self, path: str) -> None:
+    def dump(self, path: str, *, project_root: Path | None = None, build_path: str | None = None) -> None:
+        xml = self.to_xml()
+        # No root-relative setting: preserve raw file="../main/test.c" and absolute app_path.
+        if project_root:
+            for case in xml.findall('testcase'):
+                # Raw fixture-style output may omit file entirely; only located cases can be rebased.
+                if source_file := case.get('file'):
+                    source_path = Path(source_file)
+                    # Raw /IDF/components/... is absolute but synthetic; /builds/... may be real.
+                    if source_path.is_absolute():
+                        # Only IDF_PATH tells us where that synthetic prefix lives on this machine.
+                        if idf_path := os.environ.get('IDF_PATH'):
+                            try:
+                                source_path = Path(idf_path) / source_path.relative_to('/IDF')
+                            except ValueError:
+                                pass
+                    # CI can instead embed ../main/test.c, relative to this DUT's build directory.
+                    elif build_path:
+                        source_path = (Path(build_path) / source_path).resolve()
+                        # A missing source gives us no evidence that this is the right directory.
+                        if not source_path.is_file():
+                            source_path = Path(source_file)
+                    # Leave unresolved or external paths alone; only rebase known in-project locations.
+                    if relative := relative_to_project_root(source_path, project_root):
+                        case.set('file', relative)
+                # Raw app_path may be absent, one absolute app, or "<app1>|<app2>".
+                if app_path := case.get('app_path'):
+                    paths = []
+                    for source in app_path.split('|'):
+                        # Relative app paths are already report-ready; rebase absolute ones separately.
+                        if relative := relative_to_project_root(source, project_root):
+                            source = relative
+                        paths.append(source)
+                    case.set('app_path', '|'.join(paths))
         with open(path, 'w') as fw:
-            fw.write(escape_illegal_xml_chars(ET.tostring(self.to_xml(), encoding='unicode')))
+            fw.write(escape_illegal_xml_chars(ET.tostring(xml, encoding='unicode')))
 
 
 class JunitMerger:
     SUB_JUNIT_FILENAME = 'dut.xml'
     # multi-dut junit reports should be dut-[INDEX].xml
 
-    def __init__(
-        self, main_junit: str | None, unity_test_report_mode: str | None = None, project_root: Path | None = None
-    ) -> None:
+    def __init__(self, main_junit: str | None, unity_test_report_mode: str | None = None) -> None:
         self.junit_path = main_junit
         self.unity_test_report_mode = unity_test_report_mode or UnityTestReportMode.REPLACE.value
-        self.project_root = project_root
 
         self._junit = None
 
@@ -327,28 +357,6 @@ class JunitMerger:
 
             for case in merging_cases:
                 case.attrib['is_unity_case'] = '1'
-                if self.project_root and (source_file := case.get('file')):
-                    source_path = Path(source_file)
-                    if source_path.is_absolute():
-                        if idf_path := os.environ.get('IDF_PATH'):
-                            try:
-                                source_path = Path(idf_path) / source_path.relative_to('/IDF')
-                            except ValueError:
-                                pass
-                        try:
-                            case.set('file', str(source_path.resolve().relative_to(self.project_root.resolve())))
-                        except ValueError:
-                            pass
-                if self.project_root and (app_path := case.get('app_path')):
-                    paths = []
-                    for path in app_path.split('|'):
-                        if Path(path).is_absolute():
-                            try:
-                                path = str(Path(path).resolve().relative_to(self.project_root.resolve()))
-                            except ValueError:
-                                pass
-                        paths.append(path)
-                    case.set('app_path', '|'.join(paths))
                 junit_parent.append(case)
 
             junit_parent.attrib['errors'] = self._int_add(

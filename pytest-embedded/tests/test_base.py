@@ -268,6 +268,50 @@ def test_junit_unity_app_path_relative_to_root(testdir, monkeypatch, enabled, op
     )
 
 
+@pytest.mark.parametrize('enabled', [False, True])
+def test_junit_unity_relative_source_file(testdir, enabled):
+    root = Path(str(testdir.tmpdir))
+    app = root / 'components/app'
+    build = app / 'build'
+    build.mkdir(parents=True)
+    (app / 'main').mkdir()
+    (app / 'main/test_psa_rsa.c').touch()
+    outside = root.parent / (root.name + '-outside') / 'test_external.c'
+    outside.parent.mkdir(exist_ok=True)
+    outside.touch()
+    outside_file = os.path.relpath(outside, build)
+    testdir.makepyprojecttoml(f"""
+        [tool.pytest.ini_options]
+        junit_path_relative_to_root = {str(enabled).lower()}
+        junit_family = "xunit1"
+    """)
+    testdir.makepyfile(f"""
+        import pytest
+
+        @pytest.mark.parametrize('app_path', [{str(app)!r}], indirect=True)
+        def test_unity(dut):
+            for source, name in [
+                ('../main/test_psa_rsa.c', 'rsa'),
+                ({outside_file!r}, 'external'),
+                ('../main/missing.c', 'missing'),
+            ]:
+                dut.write(f'{{source}}:223:{{name}}:PASS\\n-------------------\\n1 Tests 0 Failures 0 Ignored\\nOK\\n')
+                dut.expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--root-logdir', str(root), '--junitxml=result.xml')
+    result.assert_outcomes(passed=1)
+    expected = {
+        'rsa': 'components/app/main/test_psa_rsa.c' if enabled else '../main/test_psa_rsa.c',
+        'external': outside_file,
+        'missing': '../main/missing.c',
+    }
+    assert {case.get('name'): case.get('file') for case in ET.parse(root / 'result.xml').iter('testcase')} == expected
+    assert {
+        case.get('name'): case.get('file') for case in ET.parse(next(root.rglob('dut.xml'))).iter('testcase')
+    } == expected
+
+
 def test_junit_unity_case_name_with_path_separator(testdir):
     root = Path(str(testdir.tmpdir))
     testdir.makepyfile("""
@@ -319,6 +363,40 @@ def test_junit_multi_dut_unity_app_paths_relative_to_root(testdir, second_path):
             'repeat': 'components/first',
         }[second_path]
     ]
+
+
+def test_junit_multi_dut_relative_source_files(testdir):
+    root = Path(str(testdir.tmpdir))
+    apps = [root / 'components/first', root / 'components/second']
+    for app, source in zip(apps, ('first', 'second')):
+        (app / 'build').mkdir(parents=True)
+        (app / 'main').mkdir()
+        (app / f'main/{source}.c').touch()
+    testdir.makepyprojecttoml("""
+        [tool.pytest.ini_options]
+        junit_path_relative_to_root = true
+        junit_family = "xunit1"
+    """)
+    testdir.makepyfile(f"""
+        import pytest
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        @pytest.mark.parametrize('app_path', [{'|'.join(str(app) for app in apps)!r}], indirect=True)
+        def test_unity(dut):
+            for device, source in zip(dut, ('first', 'second')):
+                device.write(
+                    f'../main/{{source}}.c:1:{{source}}:PASS\\n'
+                    '-------------------\\n1 Tests 0 Failures 0 Ignored\\nOK\\n'
+                )
+                device.expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--junitxml=result.xml')
+    result.assert_outcomes(passed=1)
+    assert {case.get('name'): case.get('file') for case in ET.parse(root / 'result.xml').iter('testcase')} == {
+        'first': 'components/first/main/first.c',
+        'second': 'components/second/main/second.c',
+    }
 
 
 @pytest.mark.parametrize('relative', [False, True])

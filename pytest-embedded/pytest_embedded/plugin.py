@@ -16,7 +16,6 @@ import warnings
 import xml.dom.minidom
 from collections import Counter
 from operator import itemgetter
-from pathlib import Path
 
 import filelock
 import pytest
@@ -57,6 +56,7 @@ from .utils import (
     PackageNotInstalledError,
     UnknownServiceError,
     find_by_suffix,
+    relative_to_project_root,
     targets_to_marker,
     to_list,
     utcnow_str,
@@ -783,9 +783,15 @@ def test_case_tempdir(test_case_name: str, session_tempdir: str) -> str:
 
 @pytest.fixture
 @multi_dut_fixture
-def _meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension) -> Meta:
+def _meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension, request: FixtureRequest) -> Meta:
     """function scoped _meta info"""
-    return Meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension)
+    return Meta(
+        test_case_tempdir,
+        port_target_cache,
+        port_app_cache,
+        logfile_extension,
+        request.config.rootpath if _junit_path_relative_to_root(request.config) else None,
+    )
 
 
 @pytest.fixture
@@ -895,11 +901,8 @@ def app_path(request: FixtureRequest, test_file_path: str, record_xml_attribute)
     report_paths = list(parse_multi_dut_args(_COUNT, res)) if _COUNT > 1 else [res]
     if _junit_path_relative_to_root(request.config):
         for i, path in enumerate(report_paths):
-            if path and Path(path).is_absolute():
-                try:
-                    report_paths[i] = str(Path(path).resolve().relative_to(request.config.rootpath.resolve()))
-                except ValueError:
-                    pass
+            if path and (relative := relative_to_project_root(path, request.config.rootpath)):
+                report_paths[i] = relative
     record_xml_attribute('app_path', '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0])
     return res
 
@@ -1428,7 +1431,6 @@ def pytest_configure(config: Config) -> None:
     config.stash[_junit_merger_key] = JunitMerger(
         config.option.xmlpath,
         config.getoption('unity_test_report_mode', UnityTestReportMode.REPLACE.value),
-        config.rootpath if _junit_path_relative_to_root(config) else None,
     )
     config.stash[_junit_report_path_key] = config.option.xmlpath
 
