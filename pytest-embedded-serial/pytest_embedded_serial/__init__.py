@@ -8,4 +8,4 @@ __all__ = [
     'SerialDut',
 ]
 
-__version__ = '2.10.2'
+__version__ = '2.11.0'

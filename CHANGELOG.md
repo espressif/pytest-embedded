@@ -20,6 +20,20 @@
 </div>
 <hr>
 
+## v2.11.0 (2026-11-30)
+
+### ✨ New Features
+
+- expose named Unity cases on pytest items *(Fu Hanxi - 4008520)*
+
+### 🐛 Bug Fixes
+
+- **junit**: deduplicate Unity cases across DUT reports *(Fu Hanxi - f3a506c)*
+- **junit**: merge Unity cases with path-containing test IDs *(Fu Hanxi - 5700e14)*
+- join multi-DUT app paths in JUnit reports *(Fu Hanxi - 494ec0e)*
+- normalize Unity JUnit paths against project root *(Fu Hanxi - 420b41c)*
+
+
 ## v2.10.2 (2026-11-25)
 
 ### ✨ New Features
