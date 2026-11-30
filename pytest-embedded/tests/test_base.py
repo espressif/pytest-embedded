@@ -299,13 +299,17 @@ def test_junit_unity_relative_source_file(testdir, enabled):
                 dut.expect_unity_test_output()
     """)
 
-    result = testdir.runpytest('--junitxml=result.xml')
+    result = testdir.runpytest('--root-logdir', str(root), '--junitxml=result.xml')
     result.assert_outcomes(passed=1)
-    assert {case.get('name'): case.get('file') for case in ET.parse(root / 'result.xml').iter('testcase')} == {
+    expected = {
         'rsa': 'components/app/main/test_psa_rsa.c' if enabled else '../main/test_psa_rsa.c',
         'external': outside_file,
         'missing': '../main/missing.c',
     }
+    assert {case.get('name'): case.get('file') for case in ET.parse(root / 'result.xml').iter('testcase')} == expected
+    assert {
+        case.get('name'): case.get('file') for case in ET.parse(next(root.rglob('dut.xml'))).iter('testcase')
+    } == expected
 
 
 def test_junit_unity_case_name_with_path_separator(testdir):

@@ -8,9 +8,22 @@ import re
 import typing as t
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 
 if t.TYPE_CHECKING:
     from . import App
+
+
+def relative_to_project_root(path: str | Path, project_root: Path) -> str | None:
+    """Return a root-relative path for absolute paths inside the project, otherwise None."""
+    path = Path(path)
+    if not path.is_absolute():
+        return None
+    try:
+        return str(path.resolve().relative_to(project_root.resolve()))
+    except ValueError:
+        return None
+
 
 #############
 # Constants #
@@ -197,6 +210,7 @@ class Meta:
     port_target_cache: dict[str, str]
     port_app_cache: dict[str, str]
     logfile_extension: str = '.log'
+    junit_project_root: Path | None = None
 
     def hit_port_target_cache(self, port: str, target: str) -> bool:
         if self.port_target_cache.get(port, None) == target:
