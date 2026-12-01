@@ -20,6 +20,17 @@
 </div>
 <hr>
 
+## v2.11.1 (2026-12-01)
+
+### 🐛 Bug Fixes
+
+- **junit**: resolve relative Unity source paths from DUT build directory *(Fu Hanxi - 68a69be)*
+
+### 🔧 Code Refactoring
+
+- **junit**: normalize Unity paths when writing DUT XML *(Fu Hanxi - a5efaa5)*
+
+
 ## v2.11.0 (2026-11-30)
 
 ### ✨ New Features
