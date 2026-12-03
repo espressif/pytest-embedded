@@ -5,12 +5,13 @@ import re
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from functools import reduce
+from pathlib import Path
 from typing import Any, AnyStr, Dict, List, NamedTuple, Optional
 from xml.sax.saxutils import escape
 
 import pytest
 
-from .utils import to_str
+from .utils import relative_to_project_root, to_str
 
 UNITY_BASIC_REGEX = re.compile(
     #        foo.c:          100:        test_case:                FAIL           :Expected 2 was 1
@@ -212,9 +213,36 @@ class TestSuite:
         self._xml = testsuite
         return self._xml
 
-    def dump(self, path: str) -> None:
+    def dump(self, path: str, *, project_root: Optional[Path] = None, build_path: Optional[str] = None) -> None:
+        xml = self.to_xml()
+        if project_root:
+            for case in xml.findall('testcase'):
+                source_file = case.get('file')
+                if source_file:
+                    source_path = Path(source_file)
+                    if source_path.is_absolute():
+                        # /IDF is a compiler-generated prefix, not a local directory.
+                        idf_path = os.environ.get('IDF_PATH')
+                        if idf_path:
+                            try:
+                                source_path = Path(idf_path) / source_path.relative_to('/IDF')
+                            except ValueError:
+                                pass
+                    elif build_path:
+                        source_path = (Path(build_path) / source_path).resolve()
+                        if not source_path.is_file():
+                            source_path = Path(source_file)
+                    relative = relative_to_project_root(source_path, project_root)
+                    if relative:
+                        case.set('file', relative)
+                app_path = case.get('app_path')
+                if app_path:
+                    case.set(
+                        'app_path',
+                        '|'.join(relative_to_project_root(path, project_root) or path for path in app_path.split('|')),
+                    )
         with open(path, 'w') as fw:
-            fw.write(escape_illegal_xml_chars(ET.tostring(self.to_xml(), encoding='unicode')))
+            fw.write(escape_illegal_xml_chars(ET.tostring(xml, encoding='unicode')))
 
 
 class JunitMerger:
