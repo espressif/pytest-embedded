@@ -231,7 +231,7 @@ class JunitMerger:
     def _int_add(*args) -> str:
         return reduce(lambda a, b: str(int(a) + int(b)), args)
 
-    def merge(self, junit_files: List[str]):
+    def merge(self, junit_files: List[str], session_tempdir: Optional[str] = None):
         if not self.junit_path:
             return
 
@@ -288,11 +288,13 @@ class JunitMerger:
             merging_cases = merging_xml.findall('testcase')
             merging_parent = merging_xml.getroot()
 
-            # a normal file path should be /tmp/pytest-embedded/<test_case_name>/dut.xml
-            test_case_name = os.path.basename(os.path.dirname(file))
+            test_case_dir = os.path.dirname(file)
+            test_case_name = (
+                os.path.relpath(test_case_dir, session_tempdir) if session_tempdir else os.path.basename(test_case_dir)
+            )
             junit_parent = self.junit.find(f'.//testcase[@name="{test_case_name}"]...')
             junit_case = self.junit.find(f'.//testcase[@name="{test_case_name}"]')
-            if junit_case is None:
+            if junit_case is None or junit_parent is None:
                 self.junit.write('debug.xml')
                 raise ValueError(f'Could\'t find test case {test_case_name}, dumped into "debug.xml" for debugging')
 
