@@ -128,6 +128,10 @@ class TestCase:
             child = ET.Element('failure', attrib=escape_dict_value(sub_attrs))
             if text:
                 child.text = escape(text)
+        elif self.result == 'IGNORE':
+            child = ET.Element('skipped', attrib=escape_dict_value(sub_attrs))
+            if text:
+                child.text = escape(text)
         else:
             if sub_attrs or text:
                 child = ET.Element('system-out', attrib=escape_dict_value(sub_attrs))
@@ -318,6 +322,21 @@ class JunitMerger:
                                         'message',
                                         existing_element.get('message', '') + '. ' + element.get('message', ''),
                                     )
+                        if existing_testcase.find('failure') is not None or existing_testcase.find('error') is not None:
+                            for skipped_element in existing_testcase.findall('skipped'):
+                                existing_testcase.remove(skipped_element)
+                        else:
+                            for element in testcase.findall('skipped'):
+                                existing_element = existing_testcase.find('skipped')
+                                if existing_element is None:
+                                    existing_testcase.append(element)
+                                else:
+                                    if msg := '. '.join(
+                                        filter(None, (existing_element.get('message'), element.get('message')))
+                                    ):
+                                        existing_element.set('message', msg)
+                                    if text := '\n'.join(filter(None, (existing_element.text, element.text))):
+                                        existing_element.text = text
 
                 for attr, path in (
                     ('tests', 'testcase'),
