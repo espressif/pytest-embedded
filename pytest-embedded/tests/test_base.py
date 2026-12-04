@@ -1462,3 +1462,1424 @@ def test_forward_io_preserves_carriage_returns(tmp_path):
     finally:
         p.terminate()
         p.join(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# Tests for echo muting (_listen mute_event / mute_patterns / _PatternMuteFilter)
+# ---------------------------------------------------------------------------
+
+
+def _run_listen_with_stdout_capture(q, logfile, stdout_filepath, listen_kwargs):
+    """Run _listen in a child process, redirecting module stdout to a file."""
+    import pytest_embedded.dut_factory as dut_factory
+    from pytest_embedded.dut_factory import _listen
+
+    with open(stdout_filepath, 'w', encoding='utf-8') as captured:
+        dut_factory._stdout = captured
+        _listen(q, logfile, **listen_kwargs)
+
+
+def _wait_for_file_contains(filepath: str, expected: bytes | list[bytes], timeout: float = 10.0) -> bytes:
+    """Poll until a binary file contains all expected byte sequences."""
+    import time
+
+    items = [expected] if isinstance(expected, bytes) else expected
+    deadline = time.monotonic() + timeout
+    content = b''
+    while time.monotonic() < deadline:
+        try:
+            with open(filepath, 'rb') as fh:
+                content = fh.read()
+            if all(item in content for item in items):
+                return content
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return content
+
+
+def _wait_for_text_contains(filepath: str, expected: str | list[str], timeout: float = 10.0) -> str:
+    """Poll until a UTF-8 text file contains all expected strings."""
+    import time
+
+    items = [expected] if isinstance(expected, str) else expected
+    deadline = time.monotonic() + timeout
+    content = ''
+    while time.monotonic() < deadline:
+        try:
+            with open(filepath, encoding='utf-8') as fh:
+                content = fh.read()
+            if all(item in content for item in items):
+                return content
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return content
+
+
+def test_normalize_mute_patterns_validation():
+    """_normalize_mute_patterns accepts valid iterables and rejects malformed entries."""
+    from pytest_embedded.dut_factory import _normalize_mute_patterns
+
+    assert _normalize_mute_patterns(None) == ()
+    assert _normalize_mute_patterns(()) == ()
+    assert _normalize_mute_patterns([]) == ()
+    assert _normalize_mute_patterns([('A', 'B')]) == (('A', 'B'),)
+    assert _normalize_mute_patterns([['A', 'B'], ('C', 'D')]) == (('A', 'B'), ('C', 'D'))
+    assert _normalize_mute_patterns(p for p in [('S', 'E')]) == (('S', 'E'),)
+
+    for bad in [
+        '<<<START>>>',
+        b'<<<START>>>',
+        ('<<<START>>>', '<<<END>>>'),
+        ('AB', 'CD'),  # 2-char strings must not silently unpack to ('A', 'B')
+        [('', 'END')],
+        [('START', '')],
+        [('ONLY_ONE',)],
+        [('A', 'B', 'C')],
+        [(b'START', b'END')],
+        [123],
+    ]:
+        with pytest.raises(ValueError):
+            _normalize_mute_patterns(bad)
+
+
+def test_listen_backwards_compat_no_mute_args(tmp_path):
+    """_listen still works when called without mute_event or mute_patterns (pre-existing API)."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    messages = [f'compat_{i}\n'.encode() for i in range(10)]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False}},
+    )
+    p.start()
+    try:
+        for msg in messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, messages)
+        _wait_for_text_contains(stdout_file, 'compat_9\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+        assert p.exitcode is not None
+
+    content = open(logfile, 'rb').read()
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    for i, msg in enumerate(messages):
+        assert msg in content, f'{msg!r} missing from logfile'
+        assert f'compat_{i}\n' in stdout_content
+
+
+def test_listen_mute_event_suppresses_stdout(tmp_path):
+    """When mute_event is set, _listen still writes to the logfile but skips stdout."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    event = _ctx.Event()
+    event.set()
+
+    messages = [f'muted_line_{i}\n'.encode() for i in range(10)]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_event': event}},
+    )
+    p.start()
+    try:
+        for msg in messages:
+            q.put(msg)
+        # Barrier: once muted_sync hits logfile, all messages above finished the mute_event check
+        q.put(b'muted_sync\n')
+        _wait_for_file_contains(logfile, b'muted_sync\n')
+
+        event.clear()
+        q.put(b'sentinel_after\n')
+        _wait_for_text_contains(stdout_file, 'sentinel_after\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in messages:
+        assert msg in content, f'{msg!r} should still be in logfile even when muted'
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    for i in range(10):
+        assert f'muted_line_{i}' not in stdout_content
+    assert 'sentinel_after\n' in stdout_content
+
+
+def test_listen_mute_event_cleared_allows_stdout(tmp_path):
+    """When mute_event is cleared (default), _listen writes to both logfile and stdout."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    event = _ctx.Event()  # not set = not muted
+
+    messages = [f'unmuted_{i}\n'.encode() for i in range(5)]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_event': event}},
+    )
+    p.start()
+    try:
+        for msg in messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, messages)
+        _wait_for_text_contains(stdout_file, 'unmuted_4\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    for i, msg in enumerate(messages):
+        assert msg in content
+        assert f'unmuted_{i}\n' in stdout_content
+
+
+def test_listen_mute_event_dynamic_toggle(tmp_path):
+    """Toggling mute_event mid-stream suppresses only the muted window on stdout."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    event = _ctx.Event()
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_event': event}},
+    )
+    p.start()
+    try:
+        q.put(b'visible_1\n')
+        _wait_for_text_contains(stdout_file, 'visible_1\n')
+
+        event.set()
+        q.put(b'hidden_during_mute\n')
+        q.put(b'hidden_sync\n')
+        _wait_for_file_contains(logfile, b'hidden_sync\n')
+
+        event.clear()
+        q.put(b'visible_2\n')
+        _wait_for_text_contains(stdout_file, 'visible_2\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    assert b'visible_1\n' in content
+    assert b'hidden_during_mute\n' in content
+    assert b'visible_2\n' in content
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert 'visible_1\n' in stdout_content
+    assert 'hidden_during_mute' not in stdout_content
+    assert 'visible_2\n' in stdout_content
+
+
+def test_listen_mute_patterns_auto_mutes(tmp_path):
+    """mute_patterns causes _listen to auto-mute between start/end markers; logfile is unaffected."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    patterns = [('<<<START>>>', '<<<END>>>')]
+
+    all_messages = [
+        b'before\n',
+        b'<<<START>>>\n',
+        b'muted_payload_1\n',
+        b'muted_payload_2\n',
+        b'<<<END>>>\n',
+        b'after\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        for msg in all_messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, b'after\n')
+        _wait_for_text_contains(stdout_file, 'after\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in all_messages:
+        assert msg in content, f'{msg!r} should be in logfile regardless of muting'
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert stdout_content == 'before\nafter\n'
+
+
+def test_listen_mute_patterns_multiple_pairs(tmp_path):
+    """Multiple mute_patterns pairs can be registered simultaneously."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    patterns = [
+        ('<<<GCOV_START>>>', '<<<GCOV_END>>>'),
+        ('<<<DIAG_START>>>', '<<<DIAG_END>>>'),
+    ]
+
+    all_messages = [
+        b'normal_1\n',
+        b'<<<GCOV_START>>>\n',
+        b'gcov_data\n',
+        b'<<<GCOV_END>>>\n',
+        b'normal_2\n',
+        b'<<<DIAG_START>>>\n',
+        b'diag_data\n',
+        b'<<<DIAG_END>>>\n',
+        b'normal_3\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        for msg in all_messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, b'normal_3\n')
+        _wait_for_text_contains(stdout_file, 'normal_3\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in all_messages:
+        assert msg in content
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert stdout_content == 'normal_1\nnormal_2\nnormal_3\n'
+
+
+def test_listen_empty_mute_patterns_no_effect(tmp_path):
+    """Empty mute_patterns tuple has no effect — same as not passing it."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    messages = [f'pass_through_{i}\n'.encode() for i in range(10)]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_patterns': ()}},
+    )
+    p.start()
+    try:
+        for msg in messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, messages)
+        _wait_for_text_contains(stdout_file, 'pass_through_9\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    for i, msg in enumerate(messages):
+        assert msg in content
+        assert f'pass_through_{i}\n' in stdout_content
+
+
+def test_listen_mute_patterns_wrong_end_does_not_unmute(tmp_path):
+    """Matching startA then endB must NOT unmute — only endA should."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    patterns = [
+        ('<<<A_START>>>', '<<<A_END>>>'),
+        ('<<<B_START>>>', '<<<B_END>>>'),
+    ]
+
+    all_messages = [
+        b'visible_before\n',
+        b'<<<A_START>>>\n',
+        b'should_be_muted\n',
+        b'<<<B_END>>>\n',
+        b'still_muted_after_wrong_end\n',
+        b'<<<A_END>>>\n',
+        b'visible_after\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        for msg in all_messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, b'visible_after\n')
+        _wait_for_text_contains(stdout_file, 'visible_after\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in all_messages:
+        assert msg in content, f'{msg!r} must always be written to the logfile'
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert stdout_content == 'visible_before\nvisible_after\n'
+
+
+def test_listen_mute_patterns_split_across_chunks(tmp_path):
+    """A mute pattern split across serial chunks triggers muting without losing surrounding output."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    patterns = [('<<<START>>>', '<<<END>>>')]
+
+    all_messages = [
+        b'before\n<<<STA',
+        b'RT>>>\n',
+        b'muted_payload\n',
+        b'<<<EN',
+        b'D>>>',
+        b'\n',
+        b'after\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': True, 'count': 1, 'total': 2, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        for msg in all_messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, b'after\n')
+        _wait_for_text_contains(stdout_file, 'after\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in all_messages:
+        assert msg in content, f'{msg!r} must be in logfile'
+
+    stdout_lines = open(stdout_file, encoding='utf-8').read().splitlines()
+    assert len(stdout_lines) == 2
+    assert '[dut-1] before' in stdout_lines[0]
+    assert '[dut-1] after' in stdout_lines[1]
+    full_stdout = '\n'.join(stdout_lines)
+    assert 'muted_payload' not in full_stdout
+    assert '<<<START>>>' not in full_stdout
+    assert '<<<END>>>' not in full_stdout
+
+
+def test_listen_mute_patterns_both_in_one_chunk(tmp_path):
+    """When one chunk contains both start and end markers, payload stays off stdout while visible text remains."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    patterns = [('<<<START>>>', '<<<END>>>')]
+
+    all_messages = [
+        b'before\n<<<START>>>payload<<<END>>>\nafter\n',
+        b'inline_prefix <<<START>>>hidden<<<END>>> inline_suffix\n',
+        b'line_with_tail <<<START>>>hidden2<<<END>>>\nnext_line\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        for msg in all_messages:
+            q.put(msg)
+
+        _wait_for_file_contains(logfile, b'next_line\n')
+        _wait_for_text_contains(stdout_file, 'next_line\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    content = open(logfile, 'rb').read()
+    for msg in all_messages:
+        assert msg in content, f'{msg!r} must be in logfile'
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert stdout_content == 'before\nafter\ninline_prefix  inline_suffix\nline_with_tail \nnext_line\n'
+
+
+def test_listen_mute_patterns_earliest_match_and_edge_cases():
+    """Verify earliest-match priority, false-alarm partial prefix, 1-char patterns, and unclosed mute."""
+    from pytest_embedded.dut_factory import _PatternMuteFilter
+
+    # Earliest match wins even when registered later in mute_patterns
+    flt = _PatternMuteFilter((('START_A', 'END_A'), ('START_B', 'END_B')))
+    chunk = 'v1\nSTART_B\nsecret_b\nSTART_A\nEND_B\nv2\nSTART_A\nsecret_a\nEND_A\nv3\n'
+    assert flt.feed(chunk) == 'v1\nv2\nv3\n'
+
+    # False-alarm partial start prefix is released intact once mismatch occurs
+    flt2 = _PatternMuteFilter((('<<<START>>>', '<<<END>>>'),))
+    assert flt2.feed('<<<STA') == ''
+    assert flt2.feed('TUS: OK\n') == '<<<STATUS: OK\n'
+
+    # CRLF split across chunks right after end marker is consumed cleanly
+    assert flt2.feed('<<<START>>>\r\nhidden\r\n<<<END>>>') == ''
+    assert flt2.feed('\r') == ''
+    assert flt2.feed('\nafter_crlf\n') == 'after_crlf\n'
+
+    # 1-character patterns work without growing internal buffer
+    flt3 = _PatternMuteFilter((('<', '>'),))
+    assert flt3.feed('a<hidden1>b<hidden2>c\n') == 'abc\n'
+    assert flt3._buf == ''
+
+    # Unclosed start marker remains muted for subsequent chunks
+    flt4 = _PatternMuteFilter((('<<<S>>>', '<<<E>>>'),))
+    assert flt4.feed('visible\n<<<S>>>\nhidden1\n') == 'visible\n'
+    assert flt4.feed('hidden2\n') == ''
+
+
+def test_listen_mute_event_keeps_pattern_filter_in_sync(tmp_path):
+    """Pattern filter keeps tracking markers while mute_event is temporarily set."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'test.log')
+    stdout_file = str(tmp_path / 'stdout.log')
+    q = MessageQueue()
+    event = _ctx.Event()
+    patterns = [('<<<START>>>', '<<<END>>>')]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'mute_event': event, 'mute_patterns': patterns}},
+    )
+    p.start()
+    try:
+        event.set()
+        q.put(b'<<<START>>>\nsecret\n<<<END>>>\n')
+        q.put(b'sync_muted\n')
+        _wait_for_file_contains(logfile, b'sync_muted\n')
+
+        event.clear()
+        q.put(b'visible_after_both\n')
+        _wait_for_text_contains(stdout_file, 'visible_after_both\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    stdout_content = open(stdout_file, encoding='utf-8').read()
+    assert 'visible_after_both\n' in stdout_content
+    assert 'secret' not in stdout_content
+    assert '<<<START>>>' not in stdout_content
+    assert '<<<END>>>' not in stdout_content
+
+
+# ---------------------------------------------------------------------------
+# Tests for Dut mute_echo / unmute_echo / muted_echo
+# ---------------------------------------------------------------------------
+
+
+def _make_dut_with_pipe(tmp_path, mute_event=None):
+    """Helper: create a Dut backed by an OS pipe for unit testing."""
+    import os
+
+    from pytest_embedded.dut import Dut
+    from pytest_embedded.log import MessageQueue, PexpectProcess
+
+    rd, wr = os.pipe()
+    fr = os.fdopen(rd, 'rb', 0)
+    fw = os.fdopen(wr, 'wb', 0)
+    proc = PexpectProcess(fr)
+    q = MessageQueue()
+    dut = Dut(
+        pexpect_proc=proc,
+        msg_queue=q,
+        app=None,
+        pexpect_logfile=str(tmp_path / 'dut.log'),
+        test_case_name='test',
+        _mute_event=mute_event,
+    )
+    return dut, fw, fr
+
+
+def test_dut_mute_echo_sets_event(tmp_path):
+    """Dut.mute_echo() sets the event; unmute_echo() clears it."""
+    from pytest_embedded.dut_factory import _ctx
+
+    event = _ctx.Event()
+    assert not event.is_set()
+
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=event)
+    try:
+        dut.mute_echo()
+        assert event.is_set()
+
+        dut.unmute_echo()
+        assert not event.is_set()
+    finally:
+        fw.close()
+        fr.close()
+
+
+def test_dut_muted_echo_context_manager(tmp_path):
+    """muted_echo() sets event on entry, restores on normal exit, exception, and nesting."""
+    from pytest_embedded.dut_factory import _ctx
+
+    event = _ctx.Event()
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=event)
+    try:
+        assert not event.is_set()
+        with dut.muted_echo():
+            assert event.is_set()
+            # Nested muted_echo must not unmute the outer scope on exit
+            with dut.muted_echo():
+                assert event.is_set()
+            assert event.is_set()
+        assert not event.is_set()
+
+        # Exception inside muted_echo must still restore unmuted state
+        with pytest.raises(RuntimeError, match='boom'):
+            with dut.muted_echo():
+                assert event.is_set()
+                raise RuntimeError('boom')
+        assert not event.is_set()
+    finally:
+        fw.close()
+        fr.close()
+
+
+def test_dut_mute_echo_without_event_is_noop(tmp_path):
+    """mute_echo / unmute_echo are no-ops when _mute_event is None (backwards compat)."""
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    try:
+        dut.mute_echo()
+        dut.unmute_echo()
+        with dut.muted_echo():
+            pass
+    finally:
+        fw.close()
+        fr.close()
+
+
+# ---------------------------------------------------------------------------
+# Tests for Dut.capture_payload / capture_payload_to_file
+# ---------------------------------------------------------------------------
+
+
+def test_capture_payload_returns_bytes_between_markers(tmp_path):
+    """capture_payload returns the raw bytes between start and end markers."""
+    import threading
+    import time
+
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    payload = b'<<<START>>>\nHELLO_PAYLOAD\n<<<END>>>\n'
+
+    def _write():
+        time.sleep(0.1)
+        fw.write(payload)
+        fw.flush()
+
+    t = threading.Thread(target=_write, daemon=True)
+    t.start()
+    try:
+        result = dut.capture_payload('<<<START>>>', '<<<END>>>', start_timeout=5, timeout=5)
+        t.join(timeout=5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert result is not None
+    assert b'HELLO_PAYLOAD' in result
+
+
+def test_capture_payload_exact_regex_metacharacters(tmp_path):
+    """capture_payload treats start/end markers as exact literals, not regexes."""
+    import threading
+    import time
+
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    payload = b'noise [P] ***START***\nLITERAL_BODY\n***END*** [PAYLOAD_START]BODY2[PAYLOAD_END]'
+
+    def _write():
+        time.sleep(0.1)
+        fw.write(payload)
+        fw.flush()
+
+    t = threading.Thread(target=_write, daemon=True)
+    t.start()
+    try:
+        res1 = dut.capture_payload('***START***', '***END***', start_timeout=5, timeout=5)
+        res2 = dut.capture_payload('[PAYLOAD_START]', '[PAYLOAD_END]', start_timeout=5, timeout=5)
+        t.join(timeout=5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert res1 == b'\nLITERAL_BODY\n'
+    assert res2 == b'BODY2'
+
+
+def test_capture_payload_empty_payload(tmp_path):
+    """capture_payload returns empty bytes (not None) when markers are adjacent."""
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    try:
+        fw.write(b'<<<S>>><<<E>>>')
+        fw.flush()
+        result = dut.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=2, timeout=2)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert result == b''
+
+
+def test_capture_payload_returns_none_on_timeout(tmp_path):
+    """capture_payload returns None when start marker is not seen."""
+    dut, fw, fr = _make_dut_with_pipe(tmp_path)
+    try:
+        result = dut.capture_payload('<<<NEVER>>>', '<<<END>>>', start_timeout=0.5, timeout=0.5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert result is None
+
+
+def test_capture_payload_returns_none_on_end_timeout(tmp_path):
+    """capture_payload returns None when start marker is seen but end marker times out."""
+    dut, fw, fr = _make_dut_with_pipe(tmp_path)
+    try:
+        fw.write(b'<<<START>>>\npartial_body_without_end\n')
+        fw.flush()
+        result = dut.capture_payload('<<<START>>>', '<<<END>>>', start_timeout=2, timeout=0.5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert result is None
+
+
+def test_capture_payload_returns_none_on_eof(tmp_path):
+    """capture_payload returns None on EOF before start or before end."""
+    dut1, fw1, fr1 = _make_dut_with_pipe(tmp_path)
+    try:
+        fw1.close()
+        assert dut1.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=2, timeout=2) is None
+    finally:
+        fr1.close()
+
+    dut2, fw2, fr2 = _make_dut_with_pipe(tmp_path)
+    try:
+        fw2.write(b'<<<S>>>\npartial')
+        fw2.flush()
+        fw2.close()
+        assert dut2.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=2, timeout=2) is None
+    finally:
+        fr2.close()
+
+
+def test_capture_payload_mute_flag_toggles_event(tmp_path):
+    """capture_payload(mute=True) sets _mute_event while capturing and restores it on exit/timeout."""
+    import threading
+    import time
+
+    from pytest_embedded.dut_factory import _ctx
+
+    event = _ctx.Event()
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=event)
+    seen_muted_during_capture = False
+
+    def _write():
+        nonlocal seen_muted_during_capture
+        time.sleep(0.15)
+        seen_muted_during_capture = event.is_set()
+        fw.write(b'<<<S>>>DATA<<<E>>>')
+        fw.flush()
+
+    t = threading.Thread(target=_write, daemon=True)
+    t.start()
+    try:
+        assert not event.is_set()
+        res = dut.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=5, timeout=5, mute=True)
+        t.join(timeout=5)
+        assert res == b'DATA'
+        assert seen_muted_during_capture is True
+        assert not event.is_set()
+
+        # Timeout with mute=True still clears the event
+        assert dut.capture_payload('<<<NEVER>>>', '<<<E>>>', start_timeout=0.3, timeout=0.3, mute=True) is None
+        assert not event.is_set()
+
+        # Pre-existing mute stays muted after capture_payload(mute=True)
+        event.set()
+        fw.write(b'<<<S>>>DATA2<<<E>>>')
+        fw.flush()
+        assert dut.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=2, timeout=2, mute=True) == b'DATA2'
+        assert event.is_set()
+    finally:
+        fw.close()
+        fr.close()
+
+
+def test_capture_payload_to_file_writes_data(tmp_path):
+    """capture_payload_to_file creates a file cleanly without extra blank lines around markers."""
+    import threading
+    import time
+
+    out_file = tmp_path / 'nested' / 'dir' / 'captured.txt'
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    payload = b'<<<S>>>\nDATA_LINE_1\nDATA_LINE_2\n<<<E>>>\n'
+
+    def _write():
+        time.sleep(0.1)
+        fw.write(payload)
+        fw.flush()
+
+    t = threading.Thread(target=_write, daemon=True)
+    t.start()
+    try:
+        ok = dut.capture_payload_to_file(
+            '<<<S>>>',
+            '<<<E>>>',
+            filepath=out_file,
+            start_timeout=5,
+            timeout=5,
+            append=False,
+            include_markers=True,
+        )
+        t.join(timeout=5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert ok is True
+    assert out_file.read_text(encoding='utf-8') == '<<<S>>>\nDATA_LINE_1\nDATA_LINE_2\n<<<E>>>\n'
+
+
+def test_capture_payload_to_file_options(tmp_path):
+    """Test include_markers=False, inline markers, append=False overwrite, non-UTF-8 bytes, and write error."""
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+    try:
+        # Verify writing without surrounding start/end markers
+        no_markers_file = tmp_path / 'no_markers.txt'
+        fw.write(b'<<<S>>>RAW_BODY<<<E>>>')
+        fw.flush()
+        assert (
+            dut.capture_payload_to_file(
+                '<<<S>>>', '<<<E>>>', filepath=no_markers_file, start_timeout=2, timeout=2, include_markers=False
+            )
+            is True
+        )
+        assert no_markers_file.read_text(encoding='utf-8') == 'RAW_BODY'
+
+        # Inline payload (no surrounding newlines) still wraps markers on separate lines
+        inline_file = tmp_path / 'inline.txt'
+        inline_file.write_text('OLD_STALE_CONTENT\n', encoding='utf-8')
+        fw.write(b'<<<S>>>INLINE_DATA<<<E>>>')
+        fw.flush()
+        assert (
+            dut.capture_payload_to_file(
+                '<<<S>>>',
+                '<<<E>>>',
+                filepath=inline_file,
+                start_timeout=2,
+                timeout=2,
+                append=False,
+                include_markers=True,
+            )
+            is True
+        )
+        assert inline_file.read_text(encoding='utf-8') == '<<<S>>>\nINLINE_DATA\n<<<E>>>\n'
+
+        # Non-UTF-8 bytes are replaced safely and written as UTF-8
+        bin_file = tmp_path / 'non_utf8.txt'
+        fw.write(b'<<<S>>>\xff\xfeOK<<<E>>>')
+        fw.flush()
+        assert (
+            dut.capture_payload_to_file(
+                '<<<S>>>', '<<<E>>>', filepath=bin_file, start_timeout=2, timeout=2, include_markers=False
+            )
+            is True
+        )
+        assert bin_file.read_text(encoding='utf-8') == '\ufffd\ufffdOK'
+
+        # Writing to an existing directory fails cleanly and returns False
+        dir_target = tmp_path / 'a_directory'
+        dir_target.mkdir()
+        fw.write(b'<<<S>>>DATA<<<E>>>')
+        fw.flush()
+        assert (
+            dut.capture_payload_to_file('<<<S>>>', '<<<E>>>', filepath=dir_target, start_timeout=2, timeout=2) is False
+        )
+    finally:
+        fw.close()
+        fr.close()
+
+
+def test_capture_payload_to_file_append_mode(tmp_path):
+    """capture_payload_to_file with append=True accumulates data across calls."""
+    import threading
+    import time
+
+    out_file = str(tmp_path / 'appended.txt')
+    dut, fw, fr = _make_dut_with_pipe(tmp_path, mute_event=None)
+
+    def _write_two_payloads():
+        time.sleep(0.1)
+        fw.write(b'<<<S>>>\nBOOT1_DATA\n<<<E>>>\n')
+        fw.flush()
+        time.sleep(0.1)
+        fw.write(b'<<<S>>>\nBOOT2_DATA\n<<<E>>>\n')
+        fw.flush()
+
+    t = threading.Thread(target=_write_two_payloads, daemon=True)
+    t.start()
+    try:
+        ok1 = dut.capture_payload_to_file('<<<S>>>', '<<<E>>>', filepath=out_file, start_timeout=5, timeout=5)
+        ok2 = dut.capture_payload_to_file('<<<S>>>', '<<<E>>>', filepath=out_file, start_timeout=5, timeout=5)
+        t.join(timeout=5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert ok1 is True
+    assert ok2 is True
+    content = open(out_file, encoding='utf-8').read()
+    assert content == '<<<S>>>\nBOOT1_DATA\n<<<E>>>\n<<<S>>>\nBOOT2_DATA\n<<<E>>>\n'
+
+
+def test_capture_payload_to_file_returns_false_on_timeout(tmp_path):
+    """capture_payload_to_file returns False when start marker is never seen."""
+    import os
+
+    out_file = str(tmp_path / 'nodata.txt')
+    dut, fw, fr = _make_dut_with_pipe(tmp_path)
+    try:
+        ok = dut.capture_payload_to_file('<<<NEVER>>>', '<<<END>>>', filepath=out_file, start_timeout=0.5, timeout=0.5)
+    finally:
+        fw.close()
+        fr.close()
+
+    assert ok is False
+    assert not os.path.exists(out_file)
+
+
+# ---------------------------------------------------------------------------
+# Tests for mute_patterns / _mute_event fixtures (via testdir)
+# ---------------------------------------------------------------------------
+
+
+def test_mute_patterns_fixture_default(testdir):
+    """The default mute_patterns fixture returns an empty tuple."""
+    testdir.makepyfile("""
+        def test_default_patterns(mute_patterns):
+            assert mute_patterns == ()
+    """)
+
+    result = testdir.runpytest()
+    result.assert_outcomes(passed=1)
+
+
+def test_mute_event_fixture_exists(testdir):
+    """The _mute_event fixture is created and is usable."""
+    testdir.makepyfile("""
+        def test_event_exists(_mute_event):
+            assert _mute_event is not None
+            assert not _mute_event.is_set()
+            _mute_event.set()
+            assert _mute_event.is_set()
+            _mute_event.clear()
+    """)
+
+    result = testdir.runpytest()
+    result.assert_outcomes(passed=1)
+
+
+def test_mute_patterns_override_in_conftest(testdir):
+    """Projects can override mute_patterns in conftest.py to register custom patterns."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<CUSTOM_START>>>", "<<<CUSTOM_END>>>")]
+    """)
+    testdir.makepyfile("""
+        def test_custom_patterns(mute_patterns):
+            assert len(mute_patterns) == 1
+            assert mute_patterns[0] == ("<<<CUSTOM_START>>>", "<<<CUSTOM_END>>>")
+    """)
+
+    result = testdir.runpytest()
+    result.assert_outcomes(passed=1)
+
+
+def test_invalid_mute_patterns_in_conftest_raises_error(testdir):
+    """Malformed mute_patterns fails fast during fixture setup instead of silently crashing listener."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return ("<<<START>>>", "<<<END>>>")  # missing outer sequence
+    """)
+    testdir.makepyfile("""
+        def test_invalid(dut):
+            pass
+    """)
+
+    result = testdir.runpytest()
+    result.assert_outcomes(errors=1)
+    assert 'Invalid mute_patterns entry' in result.stdout.str()
+
+
+# ---------------------------------------------------------------------------
+# Integration: mute_patterns + dut echo suppression (via testdir)
+# ---------------------------------------------------------------------------
+
+
+def test_mute_patterns_integration_with_dut(testdir):
+    """mute_patterns auto-mutes stdout between markers while data still reaches pexpect."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<BLOCK_START>>>", "<<<BLOCK_END>>>")]
+    """)
+    testdir.makepyfile("""
+        def test_muted_payload(dut, redirect):
+            with redirect():
+                print("before_marker")
+                print("<<<BLOCK_START>>>")
+                print("secret_payload_data")
+                print("<<<BLOCK_END>>>")
+                print("after_marker")
+
+            dut.expect_exact("before_marker")
+            dut.expect_exact("<<<BLOCK_START>>>")
+            dut.expect_exact("secret_payload_data")
+            dut.expect_exact("<<<BLOCK_END>>>")
+            dut.expect_exact("after_marker")
+            # Barrier: once _listen writes sync_done to logfile, after_marker has flushed to stdout
+            dut.write(b"sync_done\\n")
+            dut.expect_exact("sync_done")
+    """)
+
+    result = testdir.runpytest_subprocess('-s')
+    result.assert_outcomes(passed=1)
+    stdout = result.stdout.str()
+    assert 'before_marker' in stdout
+    assert 'after_marker' in stdout
+    assert 'secret_payload_data' not in stdout
+    assert '<<<BLOCK_START>>>' not in stdout
+    assert '<<<BLOCK_END>>>' not in stdout
+
+
+def test_dut_capture_payload_integration(testdir):
+    """capture_payload works inside a real pytest-embedded session."""
+    testdir.makepyfile("""
+        import threading
+
+        def test_capture(dut, redirect):
+            def _emit():
+                import time
+                time.sleep(0.3)
+                with redirect():
+                    print("<<<CAP_START>>>")
+                    print("captured_line_1")
+                    print("captured_line_2")
+                    print("<<<CAP_END>>>")
+
+            t = threading.Thread(target=_emit, daemon=True)
+            t.start()
+
+            data = dut.capture_payload("<<<CAP_START>>>", "<<<CAP_END>>>", start_timeout=5, timeout=5)
+            t.join(timeout=5)
+
+            assert data is not None
+            text = data.decode('utf-8', errors='replace')
+            assert "captured_line_1" in text
+            assert "captured_line_2" in text
+    """)
+
+    result = testdir.runpytest('-s')
+    result.assert_outcomes(passed=1)
+
+
+def test_backwards_compat_no_mute_patterns_no_event(testdir):
+    """Tests that don't use mute_patterns or _mute_event work identically to before."""
+    testdir.makepyfile("""
+        def test_basic_expect(dut, redirect):
+            with redirect():
+                print("hello world")
+
+            dut.expect_exact("hello world")
+    """)
+
+    result = testdir.runpytest('-s')
+    result.assert_outcomes(passed=1)
+
+
+def test_multi_dut_with_mute_patterns(testdir):
+    """mute_patterns works in multi-DUT mode and per-DUT mute_echo is isolated across DUTs."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<MUTE_START>>>", "<<<MUTE_END>>>")]
+    """)
+    testdir.makepyfile(r"""
+        import pytest
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_mute(dut):
+            dut[0].write(b'hello_from_dut0\n<<<MUTE_START>>>\ndut0_secret_pattern\n<<<MUTE_END>>>\nafter_dut0\n')
+            dut[1].write(b'hello_from_dut1\n')
+
+            dut[0].expect_exact('after_dut0')
+            dut[1].expect_exact('hello_from_dut1')
+
+            # Manual mute on dut[0] must not suppress dut[1]
+            with dut[0].muted_echo():
+                dut[0].write(b'dut0_manual_secret\n')
+                dut[0].write(b'dut0_manual_sync\n')
+                dut[1].write(b'dut1_visible_during_dut0_mute\n')
+                dut[0].expect_exact('dut0_manual_sync')
+                dut[1].expect_exact('dut1_visible_during_dut0_mute')
+
+            dut[0].write(b'sync_dut0\n')
+            dut[1].write(b'sync_dut1\n')
+            dut[0].expect_exact('sync_dut0')
+            dut[1].expect_exact('sync_dut1')
+    """)
+
+    result = testdir.runpytest_subprocess('-s')
+    result.assert_outcomes(passed=1)
+    stdout = result.stdout.str()
+    assert 'hello_from_dut0' in stdout
+    assert 'after_dut0' in stdout
+    assert 'hello_from_dut1' in stdout
+    assert 'dut1_visible_during_dut0_mute' in stdout
+    assert 'dut0_secret_pattern' not in stdout
+    assert 'dut0_manual_secret' not in stdout
+
+
+def test_multi_dut_default_mute_patterns(testdir):
+    """Default empty mute_patterns does not break multi-DUT mode."""
+    testdir.makepyfile(r"""
+        import pytest
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_default(dut):
+            dut[0].write(b'msg_a')
+            dut[1].write(b'msg_b')
+
+            dut[0].expect_exact('msg_a')
+            dut[1].expect_exact('msg_b')
+    """)
+
+    result = testdir.runpytest('-s')
+    result.assert_outcomes(passed=1)
+
+
+def test_dut_factory_create_inherits_and_overrides_mute_patterns(testdir):
+    """DutFactory.create() inherits mute_patterns by default, supports explicit overrides, and supports mute_echo."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<FAC_START>>>", "<<<FAC_END>>>")]
+    """)
+    testdir.makepyfile(r"""
+        from pytest_embedded.dut_factory import DutFactory
+
+        def test_factory_mute(dut):
+            inherited = DutFactory.create()
+            inherited.write(b'fac_before\n<<<FAC_START>>>\nfac_hidden\n<<<FAC_END>>>\nfac_after\n')
+            data = inherited.capture_payload('<<<FAC_START>>>', '<<<FAC_END>>>', start_timeout=5, timeout=5)
+            assert data is not None and b'fac_hidden' in data
+            inherited.expect_exact('fac_after')
+
+            # Explicit mute_patterns=() disables inherited patterns on that factory DUT
+            unmuted = DutFactory.create(mute_patterns=())
+            unmuted.write(b'<<<FAC_START>>>\nfac_explicitly_visible\n<<<FAC_END>>>\n')
+            unmuted.expect_exact('<<<FAC_END>>>')
+            inherited.write(b'sync_inherited\n')
+            unmuted.write(b'sync_unmuted\n')
+            inherited.expect_exact('sync_inherited')
+            unmuted.expect_exact('sync_unmuted')
+    """)
+
+    result = testdir.runpytest_subprocess('-s')
+    result.assert_outcomes(passed=1)
+    stdout = result.stdout.str()
+    assert 'fac_before' in stdout
+    assert 'fac_after' in stdout
+    assert 'fac_hidden' not in stdout
+    assert 'fac_explicitly_visible' in stdout
+
+
+# ---------------------------------------------------------------------------
+# Backwards-compatibility tests
+# ---------------------------------------------------------------------------
+
+
+def test_backwards_compat_non_dut_test_never_invokes_mute_patterns(testdir):
+    """Plain tests that do not use dut or DutFactory must not evaluate mute_patterns."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            raise AssertionError("mute_patterns should not be invoked for non-DUT tests")
+    """)
+    testdir.makepyfile("""
+        def test_plain_unit():
+            assert 1 + 1 == 2
+    """)
+
+    result = testdir.runpytest()
+    result.assert_outcomes(passed=1)
+
+
+def test_backwards_compat_dut_factory_without_dut_fixture(testdir):
+    """DutFactory.create() without requesting the dut fixture works with and without mute_patterns."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<NO_DUT_START>>>", "<<<NO_DUT_END>>>")]
+    """)
+    testdir.makepyfile(r"""
+        from pytest_embedded.dut_factory import DutFactory
+
+        def test_factory_only():
+            d = DutFactory.create()
+            d.write(b'before_factory\n<<<NO_DUT_START>>>\nhidden_factory\n<<<NO_DUT_END>>>\nafter_factory\n')
+            d.expect_exact('after_factory')
+            d.write(b'sync_factory\n')
+            d.expect_exact('sync_factory')
+    """)
+
+    result = testdir.runpytest_subprocess('-s')
+    result.assert_outcomes(passed=1)
+    stdout = result.stdout.str()
+    assert 'before_factory' in stdout
+    assert 'after_factory' in stdout
+    assert 'hidden_factory' not in stdout
+
+
+def test_backwards_compat_custom_dut_and_listener_gn_old_signatures(tmp_path):
+    """Old positional signatures for Dut.__init__ and _listener_gn remain fully compatible."""
+    import os
+
+    from pytest_embedded.dut import Dut
+    from pytest_embedded.dut_factory import _listener_gn
+    from pytest_embedded.log import MessageQueue, PexpectProcess
+
+    # Old 5-arg positional call to _listener_gn (no _stdout_lock, _mute_event, mute_patterns)
+    logfile = str(tmp_path / 'sub' / 'old_sig.log')
+    q = MessageQueue()
+    p = _listener_gn(q, logfile, False, 1, 1)
+    p.start()
+    try:
+        q.put(b'hello_old_sig\n')
+        content = _wait_for_file_contains(logfile, b'hello_old_sig\n')
+        assert b'hello_old_sig\n' in content
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    # Custom Dut subclass using old positional super().__init__ without _mute_event
+    class CustomDut(Dut):
+        def __init__(self, pexpect_proc, msg_queue, app, pexpect_logfile, test_case_name):
+            super().__init__(pexpect_proc, msg_queue, app, pexpect_logfile, test_case_name)
+
+    rd, wr = os.pipe()
+    fr = os.fdopen(rd, 'rb', 0)
+    fw = os.fdopen(wr, 'wb', 0)
+    try:
+        custom_dut = CustomDut(PexpectProcess(fr), MessageQueue(), None, str(tmp_path / 'c.log'), 'custom')
+        custom_dut.mute_echo()
+        custom_dut.unmute_echo()
+        with custom_dut.muted_echo():
+            fw.write(b'<<<S>>>ok<<<E>>>')
+            fw.flush()
+            assert custom_dut.capture_payload('<<<S>>>', '<<<E>>>', start_timeout=2, timeout=2, mute=True) == b'ok'
+    finally:
+        fw.close()
+        fr.close()
+
+
+def test_backwards_compat_listen_exact_output_parity_without_muting(tmp_path):
+    """Without muting, _listen preserves exact formatting for partial lines, CRLF, multi-line chunks, and prefixes."""
+    from pytest_embedded.dut_factory import _ctx
+    from pytest_embedded.log import MessageQueue
+
+    logfile = str(tmp_path / 'parity.log')
+    stdout_file = str(tmp_path / 'parity_stdout.log')
+    q = MessageQueue()
+
+    chunks = [
+        b'part1_',
+        b'part2\r\n',
+        b'lineA\nlineB\npartial_tail',
+        b'_end\n',
+        b'split_cr\r',
+        b'\nblank_follows\n\nlast\n',
+    ]
+
+    p = _ctx.Process(
+        target=_run_listen_with_stdout_capture,
+        args=(q, logfile, stdout_file),
+        kwargs={'listen_kwargs': {'with_timestamp': False, 'count': 2, 'total': 2}},
+    )
+    p.start()
+    try:
+        for chunk in chunks:
+            q.put(chunk)
+        _wait_for_text_contains(stdout_file, '[dut-2] last\n')
+    finally:
+        p.terminate()
+        p.join(timeout=5)
+
+    assert open(logfile, 'rb').read() == b''.join(chunks)
+    expected_stdout = (
+        '[dut-2] part1_part2\n'
+        '[dut-2] lineA\n'
+        '[dut-2] lineB\n'
+        '[dut-2] partial_tail_end\n'
+        '[dut-2] split_cr\r\n'
+        '[dut-2] blank_follows\n'
+        '[dut-2] \n'
+        '[dut-2] last\n'
+    )
+    assert open(stdout_file, encoding='utf-8', newline='').read() == expected_stdout
+
+
+def test_backwards_compat_session_scoped_mute_patterns_and_unity_junit(testdir):
+    """Session-scoped mute_patterns works alongside Unity JUnit parsing and --with-timestamp n."""
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture(scope='session')
+        def mute_patterns():
+            return [("<<<UNITY_START>>>", "<<<UNITY_END>>>")]
+    """)
+    testdir.makepyfile("""
+        def test_unity_with_mute(dut, redirect):
+            with redirect():
+                print("before_unity")
+                print("<<<UNITY_START>>>")
+                print("test_case.c:10:test_pass:PASS")
+                print("-----------------------")
+                print("1 Tests 0 Failures 0 Ignored")
+                print("OK")
+                print("<<<UNITY_END>>>")
+                print("after_unity")
+
+            dut.expect_unity_test_output()
+            assert len(dut.testsuite.testcases) == 1
+            assert dut.testsuite.testcases[0].name == 'test_pass'
+            assert dut.testsuite.testcases[0].result == 'PASS'
+            dut.expect_exact("after_unity")
+            dut.write(b"sync_unity\\n")
+            dut.expect_exact("sync_unity")
+    """)
+
+    result = testdir.runpytest_subprocess('-s', '--with-timestamp', 'n', '--junitxml', 'unity.xml')
+    result.assert_outcomes(passed=1)
+    stdout = result.stdout.str()
+    assert 'before_unity' in stdout
+    assert 'after_unity' in stdout
+    assert 'test_case.c:10:test_pass:PASS' not in stdout
+
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(str(testdir.tmpdir / 'unity.xml')).getroot()
+    tc = root.find('.//testcase[@name="test_pass"]')
+    assert tc is not None
+
+
+def test_backwards_compat_xdist_workers(testdir):
+    """Echo muting and payload capture work cleanly under pytest-xdist parallel workers."""
+    pytest.importorskip('xdist')
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def mute_patterns():
+            return [("<<<XD_START>>>", "<<<XD_END>>>")]
+    """)
+    testdir.makepyfile("""
+        import pytest
+
+        @pytest.mark.parametrize('idx', [0, 1, 2, 3])
+        def test_xdist_item(dut, idx):
+            dut.write(f'visible_{idx}\\n<<<XD_START>>>\\npayload_{idx}\\n<<<XD_END>>>\\nafter_{idx}\\n'.encode())
+            data = dut.capture_payload('<<<XD_START>>>', '<<<XD_END>>>', start_timeout=5, timeout=5)
+            assert data is not None
+            assert f'payload_{idx}'.encode() in data
+            dut.expect_exact(f'after_{idx}')
+    """)
+
+    result = testdir.runpytest_subprocess('-n', '2')
+    result.assert_outcomes(passed=4)

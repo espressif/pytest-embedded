@@ -265,3 +265,27 @@ class TestApplySerialInterfaceOverride:
             assert result['parts'][0]['attrs']['serialInterface'] == 'USB_SERIAL_JTAG'
         finally:
             os.unlink(result_path)
+
+
+def test_wokwi_serial_monitoring_does_not_print_to_stdout(tmp_path, capsys):
+    """Wokwi._start_serial_monitoring forwards data to log file and message queue without printing to stdout."""
+    captured_callback = {}
+    queued = []
+
+    class FakeClient:
+        def serial_monitor(self, cb):
+            captured_callback['cb'] = cb
+
+    class FakeQueue:
+        def put(self, data):
+            queued.append(data)
+
+    log_file = tmp_path / 'wokwi.log'
+    with open(log_file, 'w', encoding='utf-8') as fw:
+        wokwi = SimpleNamespace(client=FakeClient(), _fw=fw, _q=FakeQueue())
+        Wokwi._start_serial_monitoring(wokwi)
+        captured_callback['cb'](b'<<<START>>>\nsecret_wokwi_payload\n<<<END>>>\n')
+
+    assert capsys.readouterr().out == ''
+    assert queued == [b'<<<START>>>\nsecret_wokwi_payload\n<<<END>>>\n']
+    assert log_file.read_text(encoding='utf-8') == '<<<START>>>\nsecret_wokwi_payload\n<<<END>>>\n'
