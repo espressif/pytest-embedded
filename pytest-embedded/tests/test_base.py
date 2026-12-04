@@ -56,6 +56,8 @@ def test_fixtures(testdir):
         import pexpect
         import tempfile
 
+        from pytest_embedded import Dut, DutGroup
+
         def test_fixtures_root_logdir(session_root_logdir):
             assert session_root_logdir == os.getcwd()
             assert session_root_logdir != tempfile.gettempdir()
@@ -71,6 +73,8 @@ def test_fixtures(testdir):
             assert app.app_path.endswith('hello_world_esp32')
 
         def test_fixtures_dut(dut):
+            assert isinstance(dut, Dut)
+            assert not isinstance(dut, DutGroup)
             assert dut.app.app_path.endswith('hello_world_esp32')
 
         def test_fixture_redirect(pexpect_proc, dut, redirect):
@@ -96,6 +100,420 @@ def test_fixtures(testdir):
     )
 
     result.assert_outcomes(passed=6)
+
+
+def test_multi_dut(testdir):
+    testdir.makepyfile("""
+        import re
+        import threading
+        import time
+
+        import pexpect
+        import pytest
+
+        from pytest_embedded import Dut, DutGroup, DutGroupMemberError
+
+        # -- dut fixture returns DutGroup --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_dut_fixture_returns_dutgroup(dut):
+            assert isinstance(dut, DutGroup), f'expected DutGroup, got {type(dut).__name__}'
+            assert len(dut) == 2
+            assert isinstance(dut[0], Dut)
+            assert isinstance(dut[1], Dut)
+            assert dut[0] is not dut[1]
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_dut_fixture_group_operations(dut):
+            assert isinstance(dut, DutGroup)
+            dut[0].write('[READY]')
+            dut[1].write('[READY]')
+            r = dut.expect_exact('[READY]', timeout=5)
+            assert len(r) == 2
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_dut_fixture_group_write_broadcast(dut):
+            assert isinstance(dut, DutGroup)
+            dut.write('broadcast msg')
+            r = dut.expect_exact('broadcast msg', timeout=5)
+            assert len(r) == 2
+
+        # -- container protocol --
+
+        @pytest.mark.parametrize('count', [3], indirect=True)
+        def test_multi_dut_container(dut):
+            assert isinstance(dut, DutGroup)
+            group = DutGroup(*dut)
+            assert len(group) == 3
+            assert group[0] is dut[0]
+            assert group[2] is dut[2]
+            assert group.duts == tuple(dut)
+            assert list(group) == list(dut)
+            assert group[-1] is dut[2]
+            # also reachable via Dut class attribute
+            group2 = Dut.DutGroup(dut[0], dut[1])
+            assert len(group2) == 2
+
+        # -- expect_exact: broadcast same pattern --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_exact_broadcast(dut):
+            group = DutGroup(*dut)
+            dut[0].write('[READY]')
+            dut[1].write('[READY]')
+            r = group.expect_exact('[READY]', timeout=5)
+            assert len(r) == 2
+
+        # -- expect: broadcast same regex --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_regex(dut):
+            group = DutGroup(*dut)
+            dut[0].write('id=42')
+            dut[1].write('id=99')
+            r = group.expect(re.compile(br'id=(\\d+)'), timeout=5)
+            assert r[0].group(1) == b'42'
+            assert r[1].group(1) == b'99'
+
+        # -- keyword pattern= (aligned with Dut.expect / Dut.expect_exact) --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_exact_keyword_pattern(dut):
+            group = DutGroup(*dut)
+            dut[0].write('[READY]')
+            dut[1].write('[READY]')
+            r = group.expect_exact(pattern='[READY]', timeout=5)
+            assert len(r) == 2
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_keyword_pattern(dut):
+            group = DutGroup(*dut)
+            dut[0].write('id=42')
+            dut[1].write('id=99')
+            r = group.expect(pattern=re.compile(br'id=(\\d+)'), timeout=5)
+            assert r[0].group(1) == b'42'
+            assert r[1].group(1) == b'99'
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_duplicate_pattern_raises(dut):
+            group = DutGroup(*dut)
+            with pytest.raises(TypeError, match='multiple values'):
+                group.expect('a', pattern=re.compile(br'x'))
+
+        # -- write: broadcast and verify --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_write_broadcast(dut):
+            group = DutGroup(*dut)
+            group.write('hello all')
+            r = group.expect_exact('hello all', timeout=5)
+            assert len(r) == 2
+
+        # -- proxy forwards arbitrary Dut methods --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_proxy_method(dut):
+            group = DutGroup(*dut)
+            group.write('ping')
+            r = group.expect_exact('ping', timeout=5)
+            assert len(r) == 2
+            assert all(v == b'ping' for v in r)
+
+        # -- proxy returns list of non-callable attributes --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_proxy_attribute(dut):
+            group = DutGroup(*dut)
+            procs = group.pexpect_proc
+            assert isinstance(procs, list)
+            assert len(procs) == 2
+
+        # -- per-DUT operations via indexing --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_per_dut_indexing(dut):
+            group = DutGroup(*dut)
+            group[0].write('[AP] ready')
+            group[1].write('[CLIENT] ready')
+            group[0].expect_exact('[AP] ready', timeout=5)
+            group[1].expect_exact('[CLIENT] ready', timeout=5)
+
+        # -- timeout --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_timeout(dut):
+            group = DutGroup(*dut)
+            dut[0].write('only one')
+            with pytest.raises(DutGroupMemberError) as ei:
+                group.expect_exact('never appears', timeout=1)
+            assert isinstance(ei.value.__cause__, pexpect.TIMEOUT)
+            assert ei.value.member_name in ('dut-0', 'dut-1')
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_timeout_named(dut):
+            group = DutGroup(*dut, names=('ap', 'client'), group_name='wifi')
+            dut[0].write('only one')
+            with pytest.raises(DutGroupMemberError) as ei:
+                group.expect_exact('never appears', timeout=1)
+            assert ei.value.group_name == 'wifi'
+            assert ei.value.member_name in ('ap', 'client')
+            assert isinstance(ei.value.__cause__, pexpect.TIMEOUT)
+            assert 'wifi' in str(ei.value)
+
+        # -- parallel execution: wall time bounded --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_parallel(dut):
+            group = DutGroup(*dut)
+            def late():
+                time.sleep(0.4)
+                dut[0].write('marker')
+                dut[1].write('marker')
+            t = threading.Thread(target=late, daemon=True)
+            t.start()
+            try:
+                t0 = time.monotonic()
+                group.expect_exact('marker', timeout=3)
+                assert time.monotonic() - t0 < 2.0
+            finally:
+                t.join(timeout=2)
+
+        # -- expect_exact: per-DUT patterns --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_exact_per_dut(dut):
+            group = DutGroup(*dut)
+            dut[0].write('[AP] ready')
+            dut[1].write('[CLIENT] ready')
+            r = group.expect_exact('[AP] ready', '[CLIENT] ready', timeout=5)
+            assert r[0] == b'[AP] ready'
+            assert r[1] == b'[CLIENT] ready'
+
+        # -- expect: per-DUT regex patterns --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_per_dut_regex(dut):
+            group = DutGroup(*dut)
+            dut[0].write('alpha=hello')
+            dut[1].write('beta=world')
+            r = group.expect(r'alpha=(\\w+)', r'beta=(\\w+)', timeout=5)
+            assert r[0].group(1) == b'hello'
+            assert r[1].group(1) == b'world'
+
+        # -- expect_all with broadcast list pattern (no shared-list mutation race) --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_all_broadcast_list(dut):
+            patterns = ['alpha', 'beta']
+            dut[0].write('alpha\\nbeta\\n')
+            dut[1].write('beta\\nalpha\\n')
+            r = dut.expect_exact(patterns, expect_all=True, timeout=5)
+            assert len(r) == 2
+            assert set(r[0]) == {b'alpha', b'beta'}
+            assert set(r[1]) == {b'alpha', b'beta'}
+            assert patterns == ['alpha', 'beta']
+
+        # -- not_matching triggers DutGroupMemberError on exact offending DUT --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_not_matching(dut):
+            dut[0].write('OK\\n')
+            dut[1].write('FATAL\\nOK\\n')
+            with pytest.raises(DutGroupMemberError) as ei:
+                dut.expect_exact('OK', not_matching='FATAL', timeout=5)
+            assert ei.value.member_index == 1
+            assert ei.value.member_name == 'dut-1'
+            assert isinstance(ei.value.__cause__, ValueError)
+
+        # -- return_what_before_match --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_expect_return_what_before_match(dut):
+            dut[0].write('prefix0:END')
+            dut[1].write('prefix1:END')
+            r = dut.expect_exact(':END', return_what_before_match=True, timeout=5)
+            assert b'prefix0' in r[0]
+            assert b'prefix1' in r[1]
+
+        # -- single-member timeout identifies exact failing DUT --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_single_member_timeout(dut):
+            dut[0].write('GO')
+            with pytest.raises(DutGroupMemberError) as ei:
+                dut.expect_exact('GO', timeout=1)
+            assert ei.value.member_index == 1
+            assert ei.value.member_name == 'dut-1'
+            assert isinstance(ei.value.__cause__, pexpect.TIMEOUT)
+
+        # -- out-of-order completion preserves member order --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_out_of_order_results(dut):
+            dut[1].write('val=1')
+            def delayed_zero():
+                time.sleep(0.3)
+                dut[0].write('val=0')
+            t = threading.Thread(target=delayed_zero, daemon=True)
+            t.start()
+            try:
+                r = dut.expect(r'val=(\\d+)', timeout=5)
+            finally:
+                t.join(timeout=2)
+            assert r[0].group(1) == b'0'
+            assert r[1].group(1) == b'1'
+
+        # -- multi-phase synchronization --
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_multi_phase(dut):
+            group = DutGroup(*dut)
+            group.write('phase1')
+            group.expect_exact('phase1', timeout=5)
+            group.write('phase2')
+            group.expect_exact('phase2', timeout=5)
+            group.write('done')
+            group.expect_exact('done', timeout=5)
+    """)
+
+    result = testdir.runpytest('-s')
+    result.assert_outcomes(passed=24)
+
+
+def test_multi_dut_plugin_integrations(testdir):
+    testdir.makeconftest("""
+        import pytest
+        from pytest_embedded import Dut, DutGroup
+        from pytest_embedded.plugin import multi_dut_fixture, multi_dut_generator_fixture
+        from pytest_embedded.unity import UnityCasesStashKey
+
+        CLOSED_ITEMS = []
+
+        class _Closable:
+            def __init__(self, dut):
+                self.dut = dut
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                CLOSED_ITEMS.append(self)
+
+        @pytest.fixture
+        @multi_dut_fixture
+        def per_dut_helper(dut):
+            assert isinstance(dut, Dut)
+            return dut
+
+        @pytest.fixture
+        @multi_dut_generator_fixture
+        def per_dut_gen(dut):
+            assert isinstance(dut, Dut)
+            return _Closable(dut)
+
+        def _failing_wrapper(*items):
+            raise RuntimeError('wrapper failed')
+
+        @pytest.fixture
+        @multi_dut_generator_fixture(result_wrapper=_failing_wrapper)
+        def failing_wrapped_gen():
+            return _Closable(None)
+
+        @pytest.hookimpl(hookwrapper=True)
+        def pytest_runtest_makereport(item, call):
+            yield
+            if call.when != 'call':
+                return
+            if item.name.startswith('test_dutgroup_expect_unity_test_output'):
+                cases = item.stash[UnityCasesStashKey]
+                assert [(c.name, c.result) for c in cases] == [
+                    ('case_a', 'passed'),
+                    ('case_b', 'passed'),
+                ]
+    """)
+    testdir.makepyfile(
+        test_integrations=r"""
+        import inspect
+        import pytest
+        from pytest_embedded import DutGroup
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_downstream_multi_dut_fixtures_unpack_dutgroup(dut, per_dut_helper, per_dut_gen):
+            assert isinstance(dut, DutGroup)
+            assert per_dut_helper == (dut[0], dut[1])
+            assert len(per_dut_gen) == 2
+            assert per_dut_gen[0].dut is dut[0]
+            assert per_dut_gen[1].dut is dut[1]
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_dutgroup_expect_unity_test_output(dut):
+            out0 = inspect.cleandoc('''
+                TEST(grp, case_a)a.c:1::PASS
+                -------------------
+                1 Tests 0 Failures 0 Ignored
+                OK
+            ''')
+            out1 = inspect.cleandoc('''
+                TEST(grp, case_b)b.c:2::PASS
+                -------------------
+                1 Tests 0 Failures 0 Ignored
+                OK
+            ''')
+            dut[0].write(out0)
+            dut[1].write(out1)
+            dut.expect_unity_test_output(timeout=5)
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_unity_tester_returns_none_for_plain_dutgroup(dut, unity_tester):
+            assert isinstance(dut, DutGroup)
+            assert unity_tester is None
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_result_wrapper_failure_still_closes_items(request):
+            import conftest
+
+            before = len(conftest.CLOSED_ITEMS)
+            with pytest.raises(RuntimeError, match='wrapper failed'):
+                request.getfixturevalue('failing_wrapped_gen')
+            assert len(conftest.CLOSED_ITEMS) - before == 2
+        """,
+        test_unity_mixin="""
+        import sys
+        import types
+        import pytest
+        from pytest_embedded import DutGroup
+
+        class _FakeMixin:
+            pass
+
+        class _FakeDut(_FakeMixin):
+            pass
+
+        class _FakeCaseTester:
+            def __init__(self, duts):
+                self.duts = duts
+
+        @pytest.fixture
+        def dut(monkeypatch):
+            fake_pkg = types.ModuleType('pytest_embedded_idf')
+            fake_pkg.CaseTester = _FakeCaseTester
+            fake_ut = types.ModuleType('pytest_embedded_idf.unity_tester')
+            fake_ut.IdfUnityDutMixin = _FakeMixin
+            monkeypatch.setitem(sys.modules, 'pytest_embedded_idf', fake_pkg)
+            monkeypatch.setitem(sys.modules, 'pytest_embedded_idf.unity_tester', fake_ut)
+            return DutGroup(_FakeDut(), _FakeDut())
+
+        def test_unity_tester_accepts_dutgroup_with_mixin(dut, unity_tester):
+            assert isinstance(unity_tester, _FakeCaseTester)
+            assert unity_tester.duts == list(dut)
+        """,
+    )
+
+    result = testdir.runpytest('-s', '--junitxml=report.xml')
+    result.assert_outcomes(passed=5)
+
+    cases = ET.parse('report.xml').getroot().findall('.//testcase')
+    names = {c.get('name') for c in cases}
+    assert {'case_a', 'case_b'}.issubset(names)
 
 
 def test_multi_count_fixtures(testdir):

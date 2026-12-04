@@ -645,7 +645,7 @@ def dut_gn(
     qemu: t.Optional['Qemu'],
     wokwi: t.Optional['Wokwi'],
     espemu: t.Optional['EspEmu'] = None,
-) -> Dut | list[Dut]:
+) -> Dut:
     global DUT_GLOBAL_INDEX
     DUT_GLOBAL_INDEX += 1
 
