@@ -913,6 +913,151 @@ def test_expect_unity_test_output_multi_dut_with_illegal_chars(testdir):
     assert junit_report[1].get('app_path') == f'{testdir.tmpdir}/bar'
 
 
+def test_expect_unity_test_output_ignored_emits_skipped(testdir):
+    testdir.makepyfile(r"""
+        import inspect
+
+        def test_ignored_basic(dut):
+            dut.write(
+                inspect.cleandoc(
+                    '''
+                foo.c:10:plain_ignore:IGNORE
+                foo.c:11:msg_ignore:IGNORE:Not supported
+                foo.c:12:pass_case:PASS
+                -------------------
+                3 Tests 0 Failures 2 Ignored
+                OK
+            '''
+                )
+            )
+            dut.expect_unity_test_output()
+
+        def test_ignored_fixture(dut):
+            dut.write(
+                inspect.cleandoc(
+                    '''
+                TEST(group, stdout_ignore)some log output
+                foo.c:20::IGNORE
+                TEST(group, msg_and_stdout_ignore)more log output
+                foo.c:21::IGNORE:Requires hardware
+                -------------------
+                2 Tests 0 Failures 2 Ignored
+                OK
+            '''
+                )
+            )
+            dut.expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--junitxml', 'report.xml')
+    result.assert_outcomes(passed=2)
+
+    junit_report = ET.parse('report.xml').getroot()[0]
+    assert junit_report.attrib['tests'] == '5'
+    assert junit_report.attrib['failures'] == '0'
+    assert junit_report.attrib['errors'] == '0'
+    assert junit_report.attrib['skipped'] == '4'
+
+    by_name = {case.get('name'): case for case in junit_report.findall('testcase')}
+
+    plain = by_name['plain_ignore'].find('skipped')
+    assert plain is not None
+    assert plain.attrib == {}
+    assert plain.text is None
+    assert by_name['plain_ignore'].find('system-out') is None
+
+    msg_only = by_name['msg_ignore'].find('skipped')
+    assert msg_only is not None
+    assert msg_only.get('message') == 'Not supported'
+    assert msg_only.text is None
+
+    stdout_only = by_name['stdout_ignore'].find('skipped')
+    assert stdout_only is not None
+    assert stdout_only.attrib == {}
+    assert stdout_only.text == 'some log output'
+
+    both = by_name['msg_and_stdout_ignore'].find('skipped')
+    assert both is not None
+    assert both.get('message') == 'Requires hardware'
+    assert both.text == 'more log output'
+
+    assert by_name['pass_case'].find('skipped') is None
+
+
+def test_expect_unity_test_output_multi_dut_ignored(testdir):
+    testdir.makepyfile(r"""
+        import inspect
+        import pytest
+
+        output0 = inspect.cleandoc(
+            '''
+            TEST(group, both_ignored)log0
+            foo.c:10::IGNORE:Reason 0
+            TEST(group, pass_then_ignore)foo.c:11::PASS
+            TEST(group, ignore_then_pass)foo.c:12::IGNORE:Only dut0 skipped
+            TEST(group, ignore_then_fail)foo.c:13::IGNORE:Skipped on dut0
+            TEST(group, fail_then_ignore)foo.c:14::FAIL:Failed on dut0
+            TEST(group, only_dut0_ignored)foo.c:15::IGNORE
+            -------------------
+            6 Tests 1 Failures 4 Ignored
+            FAIL
+        '''
+        )
+        output1 = inspect.cleandoc(
+            '''
+            TEST(group, both_ignored)log1
+            foo.c:10::IGNORE:Reason 1
+            TEST(group, pass_then_ignore)foo.c:11::IGNORE:Skipped on dut1
+            TEST(group, ignore_then_pass)foo.c:12::PASS
+            TEST(group, ignore_then_fail)foo.c:13::FAIL:Failed on dut1
+            TEST(group, fail_then_ignore)foo.c:14::IGNORE:Skipped on dut1
+            -------------------
+            5 Tests 1 Failures 3 Ignored
+            FAIL
+        '''
+        )
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi_dut_ignored(dut):
+            dut[0].write(output0)
+            dut[1].write(output1)
+            dut[0].expect_unity_test_output()
+            dut[1].expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--junitxml', 'report.xml')
+    result.assert_outcomes(failed=1)
+
+    junit_report = ET.parse('report.xml').getroot()[0]
+    assert junit_report.attrib['tests'] == '6'
+    assert junit_report.attrib['failures'] == '2'
+    assert junit_report.attrib['errors'] == '0'
+    assert junit_report.attrib['skipped'] == '4'
+
+    by_name = {case.get('name'): case for case in junit_report.findall('testcase')}
+
+    both_ignored = by_name['both_ignored'].find('skipped')
+    assert both_ignored is not None
+    assert both_ignored.get('message') == 'Reason 0. Reason 1'
+    assert both_ignored.text == 'log0\nlog1'
+
+    pass_then_ignore = by_name['pass_then_ignore'].find('skipped')
+    assert pass_then_ignore is not None
+    assert pass_then_ignore.get('message') == 'Skipped on dut1'
+
+    ignore_then_pass = by_name['ignore_then_pass'].find('skipped')
+    assert ignore_then_pass is not None
+    assert ignore_then_pass.get('message') == 'Only dut0 skipped'
+
+    assert by_name['ignore_then_fail'].find('failure') is not None
+    assert by_name['ignore_then_fail'].find('skipped') is None
+
+    assert by_name['fail_then_ignore'].find('failure') is not None
+    assert by_name['fail_then_ignore'].find('skipped') is None
+
+    assert by_name['only_dut0_ignored'].find('skipped') is not None
+
+
 def test_expect_before_match(testdir):
     testdir.makepyfile(r"""
         import pexpect

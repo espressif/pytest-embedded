@@ -128,6 +128,10 @@ class TestCase:
             child = ET.Element('failure', attrib=escape_dict_value(sub_attrs))
             if text:
                 child.text = escape(text)
+        elif self.result == 'IGNORE':
+            child = ET.Element('skipped', attrib=escape_dict_value(sub_attrs))
+            if text:
+                child.text = escape(text)
         else:
             if sub_attrs or text:
                 child = ET.Element('system-out', attrib=escape_dict_value(sub_attrs))
@@ -303,16 +307,26 @@ class JunitMerger:
                         app_path = testcase.get('app_path')
                         if app_path and app_path not in existing_app_paths.split('|'):
                             existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
-                        for element_name in ('failure', 'error'):
-                            for element in testcase.findall(element_name):
-                                existing_element = existing_testcase.find(element_name)
-                                if existing_element is None:
-                                    existing_testcase.append(element)
-                                else:
-                                    existing_element.set(
-                                        'message',
-                                        existing_element.get('message', '') + '. ' + element.get('message', ''),
-                                    )
+                        for tag in ('failure', 'error', 'skipped'):
+                            for incoming in testcase.findall(tag):
+                                merged = existing_testcase.find(tag)
+                                if merged is None:
+                                    existing_testcase.append(incoming)
+                                    continue
+
+                                messages = [merged.get('message', ''), incoming.get('message', '')]
+                                if tag == 'skipped':
+                                    messages = [message for message in messages if message]
+                                    text = '\n'.join(filter(None, (merged.text, incoming.text)))
+                                    if text:
+                                        merged.text = text
+                                if messages:
+                                    merged.set('message', '. '.join(messages))
+
+                for testcase in testcases.values():
+                    if testcase.find('failure') is not None or testcase.find('error') is not None:
+                        for skipped in testcase.findall('skipped'):
+                            testcase.remove(skipped)
 
                 for attr, path in (
                     ('tests', 'testcase'),
