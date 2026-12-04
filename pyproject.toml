@@ -1,6 +1,6 @@
 [tool.commitizen]
 name = "czespressif"
-version = "2.11.1"
+version = "2.12.0"
 annotated_tag = true
 
 tag_format = "v$version"

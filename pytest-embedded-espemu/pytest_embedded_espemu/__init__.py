@@ -32,4 +32,4 @@ __all__ = [
     'EspEmuDut',
 ]
 
-__version__ = '2.11.1'
+__version__ = '2.12.0'

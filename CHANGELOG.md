@@ -20,6 +20,21 @@
 </div>
 <hr>
 
+## v2.12.0 (2026-12-04)
+
+### ✨ New Features
+
+- **wokwi**: Add ESP32-S31 default diagram *(Lucas Saavedra Vaz - 954b204)*
+
+### 🐛 Bug Fixes
+
+- **junit**: emit <skipped> element for ignored Unity test cases *(Lucas Saavedra Vaz - 3a21503)*
+
+### 🔧 Code Refactoring
+
+- **junit**: resolve skipped status after merging DUT reports *(Fu Hanxi - 2849ef4)*
+
+
 ## v2.11.1 (2026-12-01)
 
 ### 🐛 Bug Fixes
