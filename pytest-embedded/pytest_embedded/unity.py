@@ -5,10 +5,13 @@ import re
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from functools import reduce
-from typing import Any, AnyStr, Dict, List, Optional
+from pathlib import Path
+from typing import Any, AnyStr, Dict, List, NamedTuple, Optional
 from xml.sax.saxutils import escape
 
-from .utils import to_str
+import pytest
+
+from .utils import relative_to_project_root, to_str
 
 UNITY_BASIC_REGEX = re.compile(
     #        foo.c:          100:        test_case:                FAIL           :Expected 2 was 1
@@ -79,6 +82,14 @@ class TestFormat(enum.Enum):
 class UnityTestReportMode(str, enum.Enum):
     REPLACE = 'replace'
     MERGE = 'merge'
+
+
+class UnityCase(NamedTuple):
+    name: str
+    result: str
+
+
+UnityCasesStashKey = pytest.StashKey[List[UnityCase]]()
 
 
 class TestCase:
@@ -202,9 +213,36 @@ class TestSuite:
         self._xml = testsuite
         return self._xml
 
-    def dump(self, path: str) -> None:
+    def dump(self, path: str, *, project_root: Optional[Path] = None, build_path: Optional[str] = None) -> None:
+        xml = self.to_xml()
+        if project_root:
+            for case in xml.findall('testcase'):
+                source_file = case.get('file')
+                if source_file:
+                    source_path = Path(source_file)
+                    if source_path.is_absolute():
+                        # /IDF is a compiler-generated prefix, not a local directory.
+                        idf_path = os.environ.get('IDF_PATH')
+                        if idf_path:
+                            try:
+                                source_path = Path(idf_path) / source_path.relative_to('/IDF')
+                            except ValueError:
+                                pass
+                    elif build_path:
+                        source_path = (Path(build_path) / source_path).resolve()
+                        if not source_path.is_file():
+                            source_path = Path(source_file)
+                    relative = relative_to_project_root(source_path, project_root)
+                    if relative:
+                        case.set('file', relative)
+                app_path = case.get('app_path')
+                if app_path:
+                    case.set(
+                        'app_path',
+                        '|'.join(relative_to_project_root(path, project_root) or path for path in app_path.split('|')),
+                    )
         with open(path, 'w') as fw:
-            fw.write(escape_illegal_xml_chars(ET.tostring(self.to_xml(), encoding='unicode')))
+            fw.write(escape_illegal_xml_chars(ET.tostring(xml, encoding='unicode')))
 
 
 class JunitMerger:
@@ -231,7 +269,7 @@ class JunitMerger:
     def _int_add(*args) -> str:
         return reduce(lambda a, b: str(int(a) + int(b)), args)
 
-    def merge(self, junit_files: List[str]):
+    def merge(self, junit_files: List[str], session_tempdir: Optional[str] = None):
         if not self.junit_path:
             return
 
@@ -249,30 +287,41 @@ class JunitMerger:
 
             # multi-dut, multi junit files
             if len(_junit_files) > 1:
-                _data = None
+                merged_testsuite = ET.Element('testsuite')
+                testcases = {}
                 for _junit_file in _junit_files:
                     logging.debug(f'Merging {_junit_file} to {merged_dut_junit_filepath}')
-                    _junit = ET.parse(_junit_file)
-                    _root = _junit.getroot()
+                    for testcase in ET.parse(_junit_file).getroot().findall('testcase'):
+                        name = testcase.get('name') or ''
+                        if name not in testcases:
+                            testcases[name] = testcase
+                            merged_testsuite.append(testcase)
+                            continue
 
-                    if _data is None:
-                        _data = _junit
-                    else:
-                        _data.getroot().extend(_root)
-                        _data.getroot().attrib['errors'] = self._int_add(
-                            _data.getroot().attrib['errors'], _root.attrib['errors']
-                        )
-                        _data.getroot().attrib['failures'] = self._int_add(
-                            _data.getroot().attrib['failures'], _root.attrib['failures']
-                        )
-                        _data.getroot().attrib['skipped'] = self._int_add(
-                            _data.getroot().attrib['skipped'], _root.attrib['skipped']
-                        )
-                        _data.getroot().attrib['tests'] = self._int_add(
-                            _data.getroot().attrib['tests'],
-                            _root.attrib['tests'],
-                        )
-                _data.write(merged_dut_junit_filepath)
+                        existing_testcase = testcases[name]
+                        existing_app_paths = existing_testcase.get('app_path', '')
+                        app_path = testcase.get('app_path')
+                        if app_path and app_path not in existing_app_paths.split('|'):
+                            existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
+                        for element_name in ('failure', 'error'):
+                            for element in testcase.findall(element_name):
+                                existing_element = existing_testcase.find(element_name)
+                                if existing_element is None:
+                                    existing_testcase.append(element)
+                                else:
+                                    existing_element.set(
+                                        'message',
+                                        existing_element.get('message', '') + '. ' + element.get('message', ''),
+                                    )
+
+                for attr, path in (
+                    ('tests', 'testcase'),
+                    ('failures', 'testcase/failure'),
+                    ('errors', 'testcase/error'),
+                    ('skipped', 'testcase/skipped'),
+                ):
+                    merged_testsuite.set(attr, str(len(merged_testsuite.findall(path))))
+                ET.ElementTree(merged_testsuite).write(merged_dut_junit_filepath)
             # multi-dut, single junit file
             elif _junit_files[0] != merged_dut_junit_filepath:
                 _junit_file = _junit_files[0]
@@ -288,11 +337,13 @@ class JunitMerger:
             merging_cases = merging_xml.findall('testcase')
             merging_parent = merging_xml.getroot()
 
-            # a normal file path should be /tmp/pytest-embedded/<test_case_name>/dut.xml
-            test_case_name = os.path.basename(os.path.dirname(file))
+            test_case_dir = os.path.dirname(file)
+            test_case_name = (
+                os.path.relpath(test_case_dir, session_tempdir) if session_tempdir else os.path.basename(test_case_dir)
+            )
             junit_parent = self.junit.find(f'.//testcase[@name="{test_case_name}"]...')
             junit_case = self.junit.find(f'.//testcase[@name="{test_case_name}"]')
-            if junit_case is None:
+            if junit_case is None or junit_parent is None:
                 self.junit.write('debug.xml')
                 raise ValueError(f'Could\'t find test case {test_case_name}, dumped into "debug.xml" for debugging')
 

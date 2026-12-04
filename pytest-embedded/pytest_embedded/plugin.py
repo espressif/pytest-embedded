@@ -19,13 +19,16 @@ from operator import itemgetter
 
 import filelock
 import pytest
-from _pytest.config import Config
+from _pytest.config import Config, PytestPluginManager
+from _pytest.config.argparsing import Parser
 from _pytest.fixtures import (
     FixtureRequest,
 )
 from _pytest.main import Session
 from _pytest.python import Function
+from _pytest.runner import CallInfo
 
+from . import hooks
 from .app import App
 from .dut import Dut
 from .dut_factory import (
@@ -45,7 +48,7 @@ from .dut_factory import (
     wokwi_gn,
 )
 from .log import MessageQueue, PexpectProcess
-from .unity import JunitMerger, UnityTestReportMode, escape_illegal_xml_chars
+from .unity import JunitMerger, UnityCase, UnityCasesStashKey, UnityTestReportMode, escape_illegal_xml_chars
 from .utils import (
     SERVICE_LIB_NAMES,
     ClassCliOptions,
@@ -53,6 +56,7 @@ from .utils import (
     PackageNotInstalledError,
     UnknownServiceError,
     find_by_suffix,
+    relative_to_project_root,
     targets_to_marker,
     to_list,
     utcnow_str,
@@ -69,7 +73,34 @@ if t.TYPE_CHECKING:
 _T = t.TypeVar('_T')
 
 
-def pytest_addoption(parser):
+def _get_optional_bool_ini(config: Config, name: str) -> t.Optional[bool]:
+    # Older pytest versions return False for an unset boolean even with default=None.
+    if name in config.inicfg or any(
+        entry.split('=', 1)[0] == name for entry in (config.getoption('override_ini') or ())
+    ):
+        return config.getini(name)
+    return None
+
+
+def _junit_path_relative_to_root(config: Config) -> bool:
+    value = _get_optional_bool_ini(config, 'junit_path_relative_to_root')
+    return bool(_get_optional_bool_ini(config, 'junit_app_path_relative_to_root')) if value is None else value
+
+
+def pytest_addoption(parser: Parser):
+    parser.addini(
+        'junit_path_relative_to_root',
+        'Record JUnit app_path and Unity source file relative to the pytest root directory when inside it.',
+        type='bool',
+        default=None,
+    )
+    parser.addini(
+        'junit_app_path_relative_to_root',
+        'Deprecated; use junit_path_relative_to_root instead. Will be removed in the 3.x release.',
+        type='bool',
+        default=None,
+    )
+
     base_group = parser.getgroup('embedded')
     base_group.addoption(
         '--count',
@@ -659,9 +690,15 @@ def test_case_tempdir(test_case_name: str, session_tempdir: str) -> str:
 
 @pytest.fixture
 @multi_dut_fixture
-def _meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension) -> Meta:
+def _meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension, request: FixtureRequest) -> Meta:
     """function scoped _meta info"""
-    return Meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension)
+    return Meta(
+        test_case_tempdir,
+        port_target_cache,
+        port_app_cache,
+        logfile_extension,
+        request.config.rootpath if _junit_path_relative_to_root(request.config) else None,
+    )
 
 
 @pytest.fixture
@@ -764,7 +801,12 @@ def embedded_services(request: FixtureRequest) -> t.Optional[str]:
 def app_path(request: FixtureRequest, test_file_path: str, record_xml_attribute) -> t.Optional[str]:
     """Enable parametrization for the same cli option"""
     res = _request_param_or_config_option_or_default(request, 'app_path', os.path.dirname(test_file_path))
-    record_xml_attribute('app_path', res)
+    report_paths = list(parse_multi_dut_args(_COUNT, res)) if _COUNT > 1 else [res]
+    if _junit_path_relative_to_root(request.config):
+        for i, path in enumerate(report_paths):
+            if path:
+                report_paths[i] = relative_to_project_root(path, request.config.rootpath) or path
+    record_xml_attribute('app_path', '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0])
     return res
 
 
@@ -1221,9 +1263,23 @@ _session_tempdir_key = pytest.StashKey['session_tempdir']()
 _junit_report_path_key = pytest.StashKey[str]()
 
 
+def pytest_addhooks(pluginmanager: PytestPluginManager) -> None:
+    pluginmanager.add_hookspecs(hooks)
+
+
 def pytest_configure(config: Config) -> None:
+    if _get_optional_bool_ini(config, 'junit_app_path_relative_to_root') is not None:
+        message = (
+            'junit_app_path_relative_to_root is deprecated and ignored because junit_path_relative_to_root is set. '
+            'Will be removed in the 3.x release.'
+            if _get_optional_bool_ini(config, 'junit_path_relative_to_root') is not None
+            else 'junit_app_path_relative_to_root is deprecated; use junit_path_relative_to_root instead. '
+            'Will be removed in the 3.x release.'
+        )
+        config.issue_config_time_warning(pytest.PytestConfigWarning(message), stacklevel=2)
     config.stash[_junit_merger_key] = JunitMerger(
-        config.option.xmlpath, config.getoption('unity_test_report_mode', UnityTestReportMode.REPLACE.value)
+        config.option.xmlpath,
+        config.getoption('unity_test_report_mode', UnityTestReportMode.REPLACE.value),
     )
     config.stash[_junit_report_path_key] = config.option.xmlpath
 
@@ -1411,13 +1467,34 @@ class PytestEmbedded:
 
         self._raise_dut_failed_cases_if_exists(all_duts)  # type: ignore
 
+    def pytest_runtest_makereport(self, item: Function, call: CallInfo) -> None:
+        if call.when != 'call':
+            return
+
+        all_duts: t.List[Dut] = []
+        if 'dut' in item.funcargs:
+            all_duts.extend(dut for dut in to_list(item.funcargs['dut']) if isinstance(dut, Dut))
+        all_duts.extend(DutFactory.get_all_duts())
+
+        cases: t.List[UnityCase] = []
+        for dut in all_duts:
+            for case in dut.testsuite.testcases:
+                name = item.config.hook.pytest_custom_unity_case_name(item=item, case_name=case.name)
+                if name is None:
+                    name = case.name
+                case.name = name
+                if case._xml is not None:
+                    case._xml.set('name', name)
+                cases.append(UnityCase(name, {'PASS': 'passed', 'FAIL': 'failed', 'IGNORE': 'skipped'}[case.result]))
+        item.stash[UnityCasesStashKey] = cases
+
     @pytest.hookimpl(trylast=True)  # combine all possible junit reports should be the last step
     def pytest_sessionfinish(self, session: Session, exitstatus: int) -> None:
         modifier: JunitMerger = session.config.stash[_junit_merger_key]
         _stash_session_tempdir = session.config.stash.get(_session_tempdir_key, None)
         _stash_junit_report_path = session.config.stash.get(_junit_report_path_key, None)
         if _stash_session_tempdir is not None:
-            modifier.merge(sorted(find_by_suffix('.xml', _stash_session_tempdir)))
+            modifier.merge(sorted(find_by_suffix('.xml', _stash_session_tempdir)), _stash_session_tempdir)
 
         if _stash_junit_report_path:
             # before we only modified the junit report generated by the unity test cases
