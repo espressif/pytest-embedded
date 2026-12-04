@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## v1.19.0 (2026-12-04)
+
+### Feat
+
+- **junit**: report app and source paths relative to pytest root
+- **junit**: customize Unity case names and expose results
+
+### Fix
+
+- **junit**: emit <skipped> for ignored Unity tests
+- **junit**: deduplicate Unity results across DUTs
+- **junit**: merge Unity results for test IDs containing slashes
+
 ## v1.18.2 (2025-11-07)
 
 ### Fix

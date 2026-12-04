@@ -1,7 +1,9 @@
 [tool.commitizen]
 name = "cz_conventional_commits"
-version = "1.18.2"
+version = "1.19.0"
 tag_format = "v$version"
+annotated_tag = true
+update_changelog_on_bump = true
 version_files = [
     "pytest-embedded/pytest_embedded/__init__.py",
     "pytest-embedded/pyproject.toml",
