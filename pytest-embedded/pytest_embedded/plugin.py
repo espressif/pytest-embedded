@@ -329,7 +329,8 @@ def pytest_addoption(parser: pytest.Parser):
     espemu_group = parser.getgroup('embedded-espemu')
     espemu_group.addoption(
         '--espemu-image-path',
-        help='esp-emu image path. (Default: "<app_path>/<build_dir>/espemu_image.bin")',
+        help='esp-emu image path. (Default: "<app_path>/<build_dir>/espemu_image.bin"; '
+        'Arduino uses .ino.merged.bin when present)',
     )
     espemu_group.addoption(
         '--espemu-prog-path',

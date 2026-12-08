@@ -385,8 +385,14 @@ def _fixture_classes_and_options_fn(
                 kwargs[fixture] = {
                     'msg_queue': msg_queue,
                     'espemu_image_path': espemu_image_path
-                    or os.path.join(
-                        app_path or '', build_dir or 'build', ENCRYPTED_IMAGE_FN if encrypt else DEFAULT_IMAGE_FN
+                    or (
+                        None
+                        if 'arduino' in _services
+                        else os.path.join(
+                            app_path or '',
+                            build_dir or 'build',
+                            ENCRYPTED_IMAGE_FN if encrypt else DEFAULT_IMAGE_FN,
+                        )
                     ),
                     'espemu_prog_path': espemu_prog_path,
                     'espemu_cli_args': espemu_cli_args,

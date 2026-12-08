@@ -37,6 +37,8 @@ def test_services(testdir):
                 ('idf,qemu', {'QemuApp', 'Qemu', 'QemuDut'}),
                 ('idf,espemu', {'EspEmuApp', 'EspEmu', 'EspEmuSerial', 'EspEmuDut'}),
                 ('arduino,esp', {'ArduinoApp', 'ArduinoSerial', 'SerialDut'}),
+                ('arduino,espemu', {'ArduinoApp', 'EspEmu', 'EspEmuSerial', 'EspEmuDut'}),
+                ('arduino,qemu', {'ArduinoApp', 'Qemu', 'QemuDut'}),
             ],
             indirect=True
         )
@@ -46,7 +48,7 @@ def test_services(testdir):
 
     result = testdir.runpytest()
 
-    result.assert_outcomes(passed=8)
+    result.assert_outcomes(passed=10)
 
 
 def test_fixtures(testdir):
