@@ -1,6 +1,8 @@
 import re
+from types import SimpleNamespace
 
 import pytest
+from pytest_embedded_serial_esp.serial import _is_port_mac_verified
 
 
 def test_detect_port(testdir):
@@ -109,3 +111,12 @@ def test_detect_port_with_local_cache(testdir):
         '2',
     )
     result.assert_outcomes(passed=1)
+
+
+def test_port_mac_check_uses_esptool_v5_names():
+    output = []
+    msg_queue = SimpleNamespace(put=output.append)
+
+    assert not _is_port_mac_verified(None, '/dev/nonexistent', '00:00:00:00:00:00', msg_queue)
+    out = b''.join(output).decode()
+    assert [name for name in ("'esptool.py'", "'read_mac'") if name in out] == []
