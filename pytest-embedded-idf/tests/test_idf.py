@@ -1,11 +1,15 @@
+import io
 import os
 import platform
 import re
 import tempfile
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import pytest
+from pytest_embedded_idf import IdfApp
 from pytest_embedded_idf.dut import IdfDut
+from pytest_embedded_idf.serial import IdfSerial
 
 toolchain_required = pytest.mark.skipif(
     os.getenv('PATH') is None or os.path.join('riscv32-esp-elf-gdb', 'bin') not in os.getenv('PATH'),
@@ -1287,3 +1291,37 @@ def test_idf_parametrize_invalid_params(testdir, copy_mock_esp_idf, monkeypatch)
         @idf_parametrize('', [])
         def test_func():
             pass
+
+
+@pytest.fixture
+def esptool_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr('pytest_embedded_idf.serial.esptool.main', lambda args, **_: calls.append(args))
+    return calls
+
+
+def _serial_without_port(app):
+    serial = object.__new__(IdfSerial)
+    serial.app = app
+    serial.erase_nvs = False
+    serial.esp = None
+    serial.esp_flash_force = False
+    serial._meta = None
+    serial._q = io.StringIO()
+    return serial
+
+
+def test_flash_resets_with_esptool_v5_after_choice(testdir, esptool_calls):
+    # flasher_args.json asks for 'no_reset'; auto flash always hard resets
+    app = IdfApp(os.path.join(testdir.tmpdir, 'hello_world_esp32_flash_enc'))
+    IdfSerial.flash.__wrapped__(_serial_without_port(app), app)
+
+    (args,) = esptool_calls
+    assert args[args.index('--after') + 1] == 'hard-reset'
+
+
+def test_load_ram_uses_esptool_v5_command(esptool_calls):
+    app = SimpleNamespace(is_loadable_elf=True, bin_file='app.bin', target='esp32')
+    _serial_without_port(app).load_ram()
+
+    assert esptool_calls == [['--chip', 'esp32', '--no-stub', 'load-ram', 'app.bin']]

@@ -14,7 +14,7 @@ from pytest_embedded_serial.dut import Serial
 
 def _is_port_mac_verified(pexpect_proc: PexpectProcess, port: str, port_mac: str, msg_queue) -> bool:
     try:
-        live_print_call(['esptool.py', '--port', port, 'read_mac'], msg_queue=msg_queue)
+        live_print_call(['esptool', '--port', port, 'read-mac'], msg_queue=msg_queue)
     except subprocess.CalledProcessError:
         return False
     else:

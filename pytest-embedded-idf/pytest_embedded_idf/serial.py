@@ -107,7 +107,7 @@ class IdfSerial(EspSerial):
                     '--chip',
                     self.app.target,
                     '--no-stub',
-                    'load_ram',
+                    'load-ram',
                     bin_file,
                 ],
                 esp=self.esp,
@@ -164,7 +164,7 @@ class IdfSerial(EspSerial):
             else:
                 _args.append(f'--{k}')
                 if k == 'after':
-                    _args.append('hard_reset')
+                    _args.append('hard-reset')
                 else:
                     _args.append(str(v))
 

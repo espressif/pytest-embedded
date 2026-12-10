@@ -4,7 +4,9 @@ import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
+from packaging.version import Version
 from pytest_embedded_qemu import DEFAULT_IMAGE_FN, Qemu
+from pytest_embedded_qemu.app import IdfFlashImageMaker
 
 qemu_bin_required = pytest.mark.skipif(
     (shutil.which('qemu-system-xtensa') is None or shutil.which('qemu-system-riscv32') is None),
@@ -18,6 +20,29 @@ def test_qemu_image_defaults_to_app_binary():
     assert Qemu._resolve_image_path(None, app) == app.binary_file
     assert Qemu._resolve_image_path('/tmp/explicit.bin', app) == '/tmp/explicit.bin'
     assert Qemu._resolve_image_path(None, None) == DEFAULT_IMAGE_FN
+
+
+def test_make_encrypted_image_with_esptool_v5_names(tmp_path, capsys):
+    (tmp_path / 'app.bin').write_bytes(b'\xa5' * 4096)
+    (tmp_path / 'key.bin').write_bytes(b'\x00' * 32)
+    app = SimpleNamespace(
+        target='esp32',
+        is_xtensa=True,
+        flash_settings={'flash_size': '4MB'},
+        write_flash_args=['--flash-mode', 'dio', '--flash-size', '4MB', '0x10000', 'app.bin'],
+        binary_path=str(tmp_path),
+        encrypt=True,
+        keyfile=str(tmp_path / 'key.bin'),
+        encrypted_image_path=str(tmp_path / 'encrypted.bin'),
+    )
+
+    IdfFlashImageMaker(app, str(tmp_path / 'image.bin'), qemu_version=Version('9.2.2')).make_bin()
+
+    assert (tmp_path / 'image.bin').stat().st_size == 4 * 1024 * 1024
+    assert (tmp_path / 'encrypted.bin').stat().st_size == 4 * 1024 * 1024
+    out = capsys.readouterr().out
+    v4_names = ("'esptool.py'", "'--fill-flash-size'", "'espsecure.py'", "'encrypt_flash_data'")
+    assert [name for name in v4_names if name in out] == []
 
 
 @qemu_bin_required
