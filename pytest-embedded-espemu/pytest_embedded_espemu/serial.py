@@ -4,7 +4,7 @@ import typing as t
 from .espemu import send_control_command
 
 if t.TYPE_CHECKING:
-    from pytest_embedded_idf.app import IdfApp
+    from pytest_embedded.app import App
 
 
 class EspEmuSerial:
@@ -24,12 +24,12 @@ class EspEmuSerial:
     still raise, and the test reports the operation it needed.
     """
 
-    def __init__(self, control_port: int | None = None, app: t.Optional['IdfApp'] = None) -> None:
+    def __init__(self, control_port: int | None = None, app: t.Optional['App'] = None) -> None:
         """
         Args:
             control_port: the emulator's control channel, the same port `EspEmu` serves;
                 `None` for a build without one
-            app: `IdfApp` instance, whose partition table `erase_partition` reads
+            app: app instance, whose partition table `erase_partition` reads when present
         """
         self.control_port = control_port
         self.app = app
