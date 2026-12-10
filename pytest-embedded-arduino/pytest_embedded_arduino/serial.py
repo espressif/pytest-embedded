@@ -121,6 +121,8 @@ class ArduinoSerial(EspSerial):
                 [
                     '--chip',
                     self.app.target,
+                    '--baud',
+                    str(self.esptool_baud),
                     'write-flash',
                     *addr_file_pairs,
                     *flash_settings,
