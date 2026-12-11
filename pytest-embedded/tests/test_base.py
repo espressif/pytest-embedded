@@ -228,6 +228,92 @@ def test_junit_app_path_uses_overridden_rootdir(testdir):
     assert [case.get('app_path') for case in ET.parse(root / 'result.xml').iter('testcase')] == ['components/app']
 
 
+def test_junit_testcase_target(testdir):
+    testdir.makepyprojecttoml("""
+        [tool.pytest.ini_options]
+        junit_family = "xunit1"
+    """)
+    testdir.makepyfile(r"""
+        import pytest
+
+        def test_option(dut):
+            pass
+
+        @pytest.mark.parametrize('target', ['esp32c3'], indirect=True)
+        def test_parametrized(dut):
+            pass
+
+        @pytest.mark.parametrize('count, target', [(2, 'esp32|esp32')], indirect=True)
+        def test_multi_dut(dut):
+            pass
+
+        def test_no_dut():
+            pass
+
+        def test_unity(dut):
+            dut.write('foo.c:1:unity_case:PASS\n-------------------\n1 Tests 0 Failures 0 Ignored\nOK\n')
+            dut.expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--target', 'esp32s3', '--junitxml', 'report.xml')
+    result.assert_outcomes(passed=5)
+
+    targets = {case.get('name'): case.get('target') for case in ET.parse('report.xml').iter('testcase')}
+    assert targets == {
+        'test_option': 'esp32s3',
+        'test_parametrized[esp32c3]': 'esp32c3',
+        'test_multi_dut[2-esp32|esp32]': 'esp32|esp32',
+        'test_no_dut': 'esp32s3',
+        'unity_case': 'esp32s3',
+    }
+
+
+def test_junit_testcase_target_auto_is_not_recorded(testdir):
+    testdir.makepyprojecttoml("""
+        [tool.pytest.ini_options]
+        junit_family = "xunit1"
+    """)
+    testdir.makepyfile("""
+        def test_auto(dut):
+            pass
+    """)
+
+    result = testdir.runpytest('--target', 'auto', '--junitxml', 'report.xml')
+    result.assert_outcomes(passed=1)
+    assert next(ET.parse('report.xml').iter('testcase')).get('target') is None
+
+
+def test_junit_multi_dut_unity_target_is_positional(testdir):
+    testdir.makepyprojecttoml("""
+        [tool.pytest.ini_options]
+        junit_family = "xunit1"
+    """)
+    testdir.makeconftest("""
+        import pytest
+
+        @pytest.fixture
+        def dut(dut):
+            for _dut, target in zip(dut, ('esp32', 'esp32')):
+                _dut.target = target
+            return dut
+    """)
+    testdir.makepyfile(r"""
+        import pytest
+
+        output = 'foo.c:1:unity_case:PASS\n-------------------\n1 Tests 0 Failures 0 Ignored\nOK\n'
+
+        @pytest.mark.parametrize('count', [2], indirect=True)
+        def test_multi(dut):
+            for _dut in dut:
+                _dut.write(output)
+                _dut.expect_unity_test_output()
+    """)
+
+    result = testdir.runpytest('--junitxml', 'report.xml')
+    result.assert_outcomes(passed=1)
+    assert [case.get('target') for case in ET.parse('report.xml').iter('testcase')] == ['esp32|esp32']
+
+
 @pytest.mark.parametrize('enabled', [False, True])
 @pytest.mark.parametrize('option', ['junit_path_relative_to_root', 'junit_app_path_relative_to_root'])
 def test_junit_unity_app_path_relative_to_root(testdir, monkeypatch, enabled, option):
