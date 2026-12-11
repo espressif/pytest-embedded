@@ -18,7 +18,7 @@ from pytest_embedded.unity import (
     TestCase,
     TestSuite,
 )
-from pytest_embedded.utils import remove_asci_color_code
+from pytest_embedded.utils import dut_target, remove_asci_color_code
 
 if t.TYPE_CHECKING:
     from .dut import IdfDut
@@ -722,6 +722,8 @@ class _MultiDevTestDut:
             attrs.update(additional_attrs)
 
         attrs.update({'app_path': self.dut.app.app_path})
+        if target := dut_target(self.dut):
+            attrs['target'] = target
 
         return attrs
 
@@ -808,7 +810,7 @@ class MultiDevRunTestManager:
         for k, val in output.items():
             if k in ('file', 'line'):
                 output[k] = val[0]
-            elif k == 'app_path':
+            elif k in ('app_path', 'target'):
                 output[k] = '|'.join(val)
             else:
                 output[k] = '<------------------->\n'.join(val)

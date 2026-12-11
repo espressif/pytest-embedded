@@ -217,8 +217,19 @@ class TestSuite:
         self._xml = testsuite
         return self._xml
 
-    def dump(self, path: str, *, project_root: Path | None = None, build_path: str | None = None) -> None:
+    def dump(
+        self,
+        path: str,
+        *,
+        project_root: Path | None = None,
+        build_path: str | None = None,
+        target: str | None = None,
+    ) -> None:
         xml = self.to_xml()
+        if target:
+            for case in xml.findall('testcase'):
+                if not case.get('target'):
+                    case.set('target', target)
         # No root-relative setting: preserve raw file="../main/test.c" and absolute app_path.
         if project_root:
             for case in xml.findall('testcase'):
@@ -312,6 +323,12 @@ class JunitMerger:
                         existing_app_paths = existing_testcase.get('app_path', '')
                         if (app_path := testcase.get('app_path')) and app_path not in existing_app_paths.split('|'):
                             existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
+                        # Positional, one entry per DUT, so duplicates are kept.
+                        if target := testcase.get('target'):
+                            existing_target = existing_testcase.get('target')
+                            existing_testcase.set(
+                                'target', f'{existing_target}|{target}' if existing_target else target
+                            )
                         for tag in ('failure', 'error', 'skipped'):
                             for incoming in testcase.findall(tag):
                                 merged = existing_testcase.find(tag)
@@ -370,6 +387,8 @@ class JunitMerger:
 
             for case in merging_cases:
                 case.attrib['is_unity_case'] = '1'
+                if 'target' not in case.attrib and junit_case.get('target'):
+                    case.set('target', junit_case.get('target'))
                 junit_parent.append(case)
 
             junit_parent.attrib['errors'] = self._int_add(

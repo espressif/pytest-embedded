@@ -23,6 +23,7 @@ from _pytest.config import Config
 from _pytest.fixtures import (
     FixtureRequest,
 )
+from _pytest.junitxml import xml_key
 from _pytest.main import Session
 from _pytest.python import Function
 
@@ -55,6 +56,7 @@ from .utils import (
     Meta,
     PackageNotInstalledError,
     UnknownServiceError,
+    dut_target,
     find_by_suffix,
     relative_to_project_root,
     targets_to_marker,
@@ -1631,6 +1633,28 @@ class PytestEmbedded:
                     case._xml.set('name', name)
                 cases.append(UnityCase(name, {'PASS': 'passed', 'FAIL': 'failed', 'IGNORE': 'skipped'}[case.result]))
         item.stash[UnityCasesStashKey] = cases
+
+        self._record_target(item)
+
+    @staticmethod
+    def _record_target(item: Function) -> None:
+        """Record the effective target on the testcase, ``|``-joined in DUT order for multi-DUT."""
+        xml = item.config.stash.get(xml_key, None)
+        if xml is None:
+            return
+
+        option = item.funcargs.get('target')
+        options = list(option) if isinstance(option, (list, tuple)) else [option]
+        duts = to_list(item.funcargs.get('dut')) if 'dut' in item.funcargs else []
+        targets = []
+        for i in range(max(len(duts), len(options))):
+            target = dut_target(duts[i]) if i < len(duts) else None
+            if target is None and i < len(options) and options[i] != 'auto':
+                target = options[i]
+            targets.append(target or '')
+
+        if any(targets):
+            xml.node_reporter(item.nodeid).add_attribute('target', '|'.join(targets))
 
     @pytest.hookimpl(trylast=True)  # combine all possible junit reports should be the last step
     def pytest_sessionfinish(self, session: Session, exitstatus: int) -> None:
