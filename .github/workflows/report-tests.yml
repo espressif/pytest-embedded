@@ -1,4 +1,5 @@
 name: PR Test Report
+
 on:
   workflow_run:
     workflows:
@@ -6,78 +7,15 @@ on:
     types:
       - completed
 
-permissions:
-  actions: read
-  pull-requests: write
-
 jobs:
   report:
     if: github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Find the open PR for this run
-        id: pr
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-        run: |
-          set -o pipefail
-          number=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-            -f "head=${HEAD_REPOSITORY%%/*}:$HEAD_BRANCH" -f state=open \
-            | jq -sr --arg sha "$HEAD_SHA" --arg head "$HEAD_REPOSITORY" --arg base "$GITHUB_REPOSITORY" \
-              '[.[][] | select(.head.sha == $sha and .head.repo.full_name == $head and .base.repo.full_name == $base)]
-               | if length == 1 then .[0].number else empty end')
-          printf 'number=%s\n' "$number" >> "$GITHUB_OUTPUT"
-
-      - name: Download test results
-        if: steps.pr.outputs.number != ''
-        uses: dawidd6/action-download-artifact@v21
-        with:
-          run_id: ${{ github.event.workflow_run.id }}
-          name_is_regexp: true
-          name: '^test-results-[a-zA-Z0-9._-]+$'
-          path: ${{ runner.temp }}/test-results
-          if_no_artifact_found: ignore
-
-      - name: Prepare coverage table
-        if: steps.pr.outputs.number != ''
-        id: files
-        run: |
-          root="$RUNNER_TEMP/test-results"
-          summary="$root/test-results-coverage-summary"
-          {
-            echo 'FILES<<EOF'
-            if [ -f "$summary/coverage-total.xml" ]; then
-              title=Partial
-              if [ -f "$summary/complete.txt" ]; then title=Total; fi
-              printf '%s, %s\n' "$title" "$summary/coverage-total.xml"
-            fi
-            for dir in "$root"/test-results-*; do
-              shard=${dir##*/test-results-}
-              if [[ ! "$shard" =~ ^[a-zA-Z0-9._-]+$ ]]; then continue; fi
-              if [ ! -f "$dir/coverage-$shard.xml" ] || [ ! -f "$dir/pytest-$shard.xml" ]; then continue; fi
-              case "$shard" in
-                linux-*) title="Linux ${shard#linux-}" ;;
-                windows-*) title="Windows ${shard#windows-}" ;;
-                hardware-*)
-                  hardware=${shard#hardware-}
-                  title="Hardware ${hardware%-*} (Python ${hardware##*-})"
-                  ;;
-                idf-master) title='ESP-IDF master' ;;
-                qemu) title='QEMU' ;;
-                espemu) title='ESP-EMU' ;;
-                *) title="$shard" ;;
-              esac
-              printf '%s, %s, %s\n' "$title" "$dir/coverage-$shard.xml" "$dir/pytest-$shard.xml"
-            done
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Comment on PR
-        if: steps.pr.outputs.number != '' && steps.files.outputs.FILES != ''
-        uses: MishaKav/pytest-coverage-comment@v1
-        with:
-          issue-number: ${{ steps.pr.outputs.number }}
-          multiple-files: ${{ steps.files.outputs.FILES }}
+    uses: espressif/idf-ci/.github/workflows/reusable-pr-test-report.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      head-sha: ${{ github.event.workflow_run.head_sha }}
+      head-repository: ${{ github.event.workflow_run.head_repository.full_name }}
+      head-branch: ${{ github.event.workflow_run.head_branch }}
+    permissions:
+      actions: read
+      pull-requests: write

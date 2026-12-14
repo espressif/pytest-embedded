@@ -190,8 +190,8 @@ jobs:
           persist-credentials: false
       - uses: espressif/idf-ci/.github/actions/aggregate-pytest-coverage@main
         with:
-          expected-shards: >-
-            test-results-qemu
-            test-results-espemu
-            test-results-hardware-ARM64-3.10
-            test-results-hardware-X64-3.15
+          shards: |
+            qemu: QEMU (Python 3.15)
+            espemu: ESP-EMU (Python 3.15)
+            hardware-ARM64-3.10: Hardware ARM64 (Python 3.10)
+            hardware-X64-3.15: Hardware X64 (Python 3.15)
