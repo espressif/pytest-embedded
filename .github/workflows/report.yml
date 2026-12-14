@@ -9,6 +9,7 @@ on:
 permissions:
   actions: read
   checks: write
+  contents: read
   pull-requests: write
 
 jobs:
@@ -22,18 +23,45 @@ jobs:
           run_id: ${{ github.event.workflow_run.id }}
           name_is_regexp: true
           name: "test-results-.*"
-          path: test-results
+          path: ${{ runner.temp }}/test-results
           if_no_artifact_found: ignore
 
       - name: Read PR number
         id: pr-number
         run: |
-          PR_FILE=$(find test-results -name pr_number.txt | head -n 1)
+          PR_FILE=$(find "${{ runner.temp }}/test-results" -name pr_number.txt | head -n 1)
           if [ -n "$PR_FILE" ] && [ -f "$PR_FILE" ]; then
-            echo "PR_NUMBER=$(cat $PR_FILE)" >> $GITHUB_ENV
+            echo "PR_NUMBER=$(cat "$PR_FILE")" >> $GITHUB_ENV
           else
             echo "No pr_number.txt found, skipping comment."
             exit 0
+          fi
+
+      - name: Checkout PR head
+        if: env.PR_NUMBER != ''
+        uses: actions/checkout@v7
+        with:
+          ref: refs/pull/${{ env.PR_NUMBER }}/head
+
+      - uses: actions/setup-python@v6
+        if: env.PR_NUMBER != ''
+        with:
+          python-version: "3.14"
+
+      - name: Combine coverage and JUnit reports
+        if: env.PR_NUMBER != ''
+        run: |
+          pip install coverage junitparser
+          mapfile -t COV_FILES < <(find "${{ runner.temp }}/test-results" -name "coverage-data-*" | sort)
+          if [ ${#COV_FILES[@]} -gt 0 ]; then
+            coverage combine --keep "${COV_FILES[@]}"
+            coverage xml -o coverage-total.xml
+            coverage report
+          fi
+
+          mapfile -t XML_FILES < <(find "${{ runner.temp }}/test-results" -name "pytest-*.xml" | sort)
+          if [ ${#XML_FILES[@]} -gt 0 ]; then
+            junitparser merge "${XML_FILES[@]}" pytest-total.xml
           fi
 
       - name: Prepare multiple files string
@@ -41,7 +69,15 @@ jobs:
         id: generate-files
         run: |
           MULTIPLE_FILES=""
-          for xml_file in $(find test-results -name "pytest-*.xml"); do
+          if [ -f "coverage-total.xml" ]; then
+            if [ -f "pytest-total.xml" ]; then
+              MULTIPLE_FILES="Total, coverage-total.xml, pytest-total.xml"$'\n'
+            else
+              MULTIPLE_FILES="Total, coverage-total.xml"$'\n'
+            fi
+          fi
+
+          for xml_file in $(find "${{ runner.temp }}/test-results" -name "pytest-*.xml" | sort); do
             dir_name=$(dirname "$xml_file")
             # title from directory name test-results-qemu -> qemu
             title=$(basename "$dir_name" | sed 's/^test-results-//')
@@ -53,9 +89,11 @@ jobs:
             MULTIPLE_FILES="${MULTIPLE_FILES}${title}, ${cov_file}, ${xml_file}"$'\n'
           done
 
-          echo "FILES<<EOF" >> $GITHUB_OUTPUT
-          echo -e "$MULTIPLE_FILES" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          {
+            echo "FILES<<EOF"
+            printf '%s' "$MULTIPLE_FILES"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Comment on PR
         uses: MishaKav/pytest-coverage-comment@v1

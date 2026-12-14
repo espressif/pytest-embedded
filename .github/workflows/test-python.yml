@@ -45,6 +45,8 @@ jobs:
         run: echo ${{ github.event.number }} > pr_number.txt
 
       - name: Run QEMU tests
+        env:
+          COVERAGE_FILE: coverage-data-qemu
         run: |
           pytest pytest-embedded-qemu/tests/test_qemu.py \
             --junitxml pytest-qemu.xml \
@@ -68,6 +70,7 @@ jobs:
             pr_number.txt
             pytest-qemu.xml
             coverage-qemu.xml
+            coverage-data-qemu
 
   test-espemu:
     timeout-minutes: 40
@@ -93,14 +96,22 @@ jobs:
         run: echo ${{ github.event.number }} > pr_number.txt
 
       - name: Run esp-emu tests
+        env:
+          COVERAGE_FILE: coverage-data-espemu
         run: |
           pytest pytest-embedded-espemu/tests \
             --junitxml pytest-espemu.xml \
             --cov-report=xml:coverage-espemu.xml \
             --cov=pytest_embedded \
-            --cov=pytest_embedded_espemu \
+            --cov=pytest_embedded_arduino \
             --cov=pytest_embedded_idf \
-            --cov=pytest_embedded_serial
+            --cov=pytest_embedded_jtag \
+            --cov=pytest_embedded_qemu \
+            --cov=pytest_embedded_espemu \
+            --cov=pytest_embedded_serial \
+            --cov=pytest_embedded_serial_esp \
+            --cov=pytest_embedded_wokwi \
+            --cov=pytest_embedded_nuttx
       - name: Upload test results
         uses: actions/upload-artifact@v7
         if: always()
@@ -110,6 +121,7 @@ jobs:
             pr_number.txt
             pytest-espemu.xml
             coverage-espemu.xml
+            coverage-data-espemu
 
   test-python:
     timeout-minutes: 40
@@ -141,7 +153,12 @@ jobs:
       - name: Check ports
         run: ls -la /dev/ttyUSB*
 
+      - name: Save PR number
+        run: echo ${{ github.event.number }} > pr_number.txt
+
       - name: Run Tests with coverage
+        env:
+          COVERAGE_FILE: coverage-data-${{ matrix.python-version }}-${{ matrix.arch }}
         run: |
           pytest \
             --junitxml=pytest-${{ matrix.python-version }}-${{ matrix.arch }}.xml \
@@ -151,6 +168,7 @@ jobs:
             --cov=pytest_embedded_idf \
             --cov=pytest_embedded_jtag \
             --cov=pytest_embedded_qemu \
+            --cov=pytest_embedded_espemu \
             --cov=pytest_embedded_serial \
             --cov=pytest_embedded_serial_esp \
             --cov=pytest_embedded_wokwi \
@@ -161,5 +179,7 @@ jobs:
         with:
           name: test-results-${{ matrix.python-version }}-${{ matrix.arch }}
           path: |
+            pr_number.txt
             pytest-${{ matrix.python-version }}-${{ matrix.arch }}.xml
             coverage-${{ matrix.python-version }}-${{ matrix.arch }}.xml
+            coverage-data-${{ matrix.python-version }}-${{ matrix.arch }}
