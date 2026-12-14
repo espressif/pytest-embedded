@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Install dependencies
         run: |
           sudo apt update && sudo apt install -y libgcrypt20 libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Install dependencies
         run: |
           pip install -U pip
@@ -132,7 +132,7 @@ jobs:
         include:
           - python-version: "3.10"
             arch: "ARM64"
-          - python-version: "3.14"
+          - python-version: "3.15"
             arch: "X64"
       fail-fast: false
     runs-on:
@@ -202,4 +202,4 @@ jobs:
             test-results-qemu
             test-results-espemu
             test-results-3.10-ARM64
-            test-results-3.14-X64
+            test-results-3.15-X64
