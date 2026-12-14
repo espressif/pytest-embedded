@@ -1,4 +1,4 @@
-name: Target Tests
+name: Python Tests
 
 on:
   pull_request:
@@ -7,7 +7,7 @@ on:
       - pyproject.toml
       - "*/pyproject.toml"
       - .github/workflows/test-python.yml
-      - .github/workflows/report.yml
+      - .github/workflows/report-tests.yml
       - "!docs/**"
 
 # cancel jobs if new commit pushed
@@ -20,6 +20,7 @@ env:
 
 jobs:
   test-qemu:
+    name: pytest (QEMU, Python 3.15)
     timeout-minutes: 40
     runs-on: ubuntu-latest
     steps:
@@ -42,9 +43,6 @@ jobs:
           tar -xf qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-linux-gnu.tar.xz
           tar -xf qemu-riscv32-softmmu-esp_develop_9.2.2_20250817-x86_64-linux-gnu.tar.xz
           echo "$PWD/qemu/bin" >> $GITHUB_PATH
-
-      - name: Save PR number
-        run: echo ${{ github.event.number }} > pr_number.txt
 
       - name: Run QEMU tests
         env:
@@ -69,12 +67,12 @@ jobs:
         with:
           name: test-results-qemu
           path: |
-            pr_number.txt
             pytest-qemu.xml
             coverage-qemu.xml
             coverage-data-qemu
 
   test-espemu:
+    name: pytest (ESP-EMU, Python 3.15)
     timeout-minutes: 40
     runs-on: ubuntu-latest
     steps:
@@ -93,9 +91,6 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh | sh
           echo "$HOME/.local/bin" >> $GITHUB_PATH
-
-      - name: Save PR number
-        run: echo ${{ github.event.number }} > pr_number.txt
 
       - name: Run esp-emu tests
         env:
@@ -120,21 +115,21 @@ jobs:
         with:
           name: test-results-espemu
           path: |
-            pr_number.txt
             pytest-espemu.xml
             coverage-espemu.xml
             coverage-data-espemu
 
   test-python:
+    name: pytest (hardware ${{ matrix.arch }}, Python ${{ matrix.python-version }})
     timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
         include:
           - python-version: "3.10"
             arch: "ARM64"
           - python-version: "3.15"
             arch: "X64"
-      fail-fast: false
     runs-on:
       - self-hosted
       - multiboard
@@ -155,16 +150,13 @@ jobs:
       - name: Check ports
         run: ls -la /dev/ttyUSB*
 
-      - name: Save PR number
-        run: echo ${{ github.event.number }} > pr_number.txt
-
-      - name: Run Tests with coverage
+      - name: Run pytest
         env:
-          COVERAGE_FILE: coverage-data-${{ matrix.python-version }}-${{ matrix.arch }}
+          COVERAGE_FILE: coverage-data-hardware-${{ matrix.arch }}-${{ matrix.python-version }}
         run: |
           pytest \
-            --junitxml=pytest-${{ matrix.python-version }}-${{ matrix.arch }}.xml \
-            --cov-report=xml:coverage-${{ matrix.python-version }}-${{ matrix.arch }}.xml \
+            --junitxml=pytest-hardware-${{ matrix.arch }}-${{ matrix.python-version }}.xml \
+            --cov-report=xml:coverage-hardware-${{ matrix.arch }}-${{ matrix.python-version }}.xml \
             --cov=pytest_embedded \
             --cov=pytest_embedded_arduino \
             --cov=pytest_embedded_idf \
@@ -179,14 +171,14 @@ jobs:
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-results-${{ matrix.python-version }}-${{ matrix.arch }}
+          name: test-results-hardware-${{ matrix.arch }}-${{ matrix.python-version }}
           path: |
-            pr_number.txt
-            pytest-${{ matrix.python-version }}-${{ matrix.arch }}.xml
-            coverage-${{ matrix.python-version }}-${{ matrix.arch }}.xml
-            coverage-data-${{ matrix.python-version }}-${{ matrix.arch }}
+            pytest-hardware-${{ matrix.arch }}-${{ matrix.python-version }}.xml
+            coverage-hardware-${{ matrix.arch }}-${{ matrix.python-version }}.xml
+            coverage-data-hardware-${{ matrix.arch }}-${{ matrix.python-version }}
 
   aggregate-coverage:
+    name: Aggregate coverage
     if: ${{ !cancelled() }}
     needs: [test-qemu, test-espemu, test-python]
     permissions:
@@ -201,5 +193,5 @@ jobs:
           expected-shards: >-
             test-results-qemu
             test-results-espemu
-            test-results-3.10-ARM64
-            test-results-3.15-X64
+            test-results-hardware-ARM64-3.10
+            test-results-hardware-X64-3.15

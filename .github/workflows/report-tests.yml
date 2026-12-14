@@ -1,8 +1,8 @@
-name: Report
+name: PR Test Report
 on:
   workflow_run:
     workflows:
-      - Target Tests
+      - Python Tests
     types:
       - completed
 
@@ -55,15 +55,22 @@ jobs:
               printf '%s, %s\n' "$title" "$summary/coverage-total.xml"
             fi
             for dir in "$root"/test-results-*; do
-              for xml_file in "$dir"/pytest-*.xml; do
-                name=${xml_file##*/}
-                if [[ ! "$name" =~ ^pytest-[a-zA-Z0-9._-]+\.xml$ ]]; then continue; fi
-                cov_file="$dir/coverage-${name#pytest-}"
-                if [ ! -f "$xml_file" ] || [ ! -f "$cov_file" ]; then continue; fi
-                title=${dir##*/test-results-}
-                title=$(tr '-' ' ' <<< "${title^}")
-                printf '%s, %s, %s\n' "$title" "$cov_file" "$xml_file"
-              done
+              shard=${dir##*/test-results-}
+              if [[ ! "$shard" =~ ^[a-zA-Z0-9._-]+$ ]]; then continue; fi
+              if [ ! -f "$dir/coverage-$shard.xml" ] || [ ! -f "$dir/pytest-$shard.xml" ]; then continue; fi
+              case "$shard" in
+                linux-*) title="Linux ${shard#linux-}" ;;
+                windows-*) title="Windows ${shard#windows-}" ;;
+                hardware-*)
+                  hardware=${shard#hardware-}
+                  title="Hardware ${hardware%-*} (Python ${hardware##*-})"
+                  ;;
+                idf-master) title='ESP-IDF master' ;;
+                qemu) title='QEMU' ;;
+                espemu) title='ESP-EMU' ;;
+                *) title="$shard" ;;
+              esac
+              printf '%s, %s, %s\n' "$title" "$dir/coverage-$shard.xml" "$dir/pytest-$shard.xml"
             done
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
