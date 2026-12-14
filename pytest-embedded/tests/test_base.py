@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -1200,6 +1201,41 @@ def test_quick_example(testdir):
     """)
     result = testdir.runpytest('--root-logdir', testdir.tmpdir)
     result.assert_outcomes(passed=1)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX fd inspection is not available on Windows')
+def test_unclosed_file_handler(testdir):
+    """Verify repeated DUT setup/teardown does not leak file descriptors."""
+    testdir.makepyfile(r"""
+        import gc
+        import os
+        import pytest
+
+        fd_dir = '/proc/self/fd' if os.path.isdir('/proc/self/fd') else '/dev/fd'
+        baseline = []
+
+        def open_fd_count():
+            gc.collect()
+            return len(os.listdir(fd_dir))
+
+        def test_warmup(dut):
+            dut[0].write('warmup')
+            dut[0].expect_exact('warmup')
+
+        def test_record_baseline():
+            baseline.append(open_fd_count())
+
+        @pytest.mark.parametrize('i', range(20))
+        def test_repeated_dut(i, dut):
+            dut[0].write(f'msg-{i}')
+            dut[0].expect_exact(f'msg-{i}')
+
+        def test_no_fd_leak():
+            after = open_fd_count()
+            assert after - baseline[0] < 5, f'Leaked file descriptors: baseline={baseline[0]}, after={after}'
+    """)
+    result = testdir.runpytest_subprocess('--count', '2')
+    result.assert_outcomes(passed=23)
 
 
 def test_check_app_path_for_python_case(testdir):
