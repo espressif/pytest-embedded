@@ -1,0 +1,21 @@
+name: PR Test Report
+
+on:
+  workflow_run:
+    workflows:
+      - Python Tests
+    types:
+      - completed
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'pull_request'
+    uses: espressif/idf-ci/.github/workflows/reusable-pr-test-report.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      head-sha: ${{ github.event.workflow_run.head_sha }}
+      head-repository: ${{ github.event.workflow_run.head_repository.full_name }}
+      head-branch: ${{ github.event.workflow_run.head_branch }}
+    permissions:
+      actions: read
+      pull-requests: write

@@ -41,3 +41,55 @@ filterwarnings = [
     "ignore::FutureWarning",
 ]
 junit_family = "xunit1"
+
+[tool.coverage.paths]
+pytest_embedded = [
+    "pytest-embedded/pytest_embedded/",
+    "**/site-packages/pytest_embedded/",
+    "**/pytest-embedded/pytest_embedded/",
+]
+pytest_embedded_arduino = [
+    "pytest-embedded-arduino/pytest_embedded_arduino/",
+    "**/site-packages/pytest_embedded_arduino/",
+    "**/pytest-embedded-arduino/pytest_embedded_arduino/",
+]
+pytest_embedded_espemu = [
+    "pytest-embedded-espemu/pytest_embedded_espemu/",
+    "**/site-packages/pytest_embedded_espemu/",
+    "**/pytest-embedded-espemu/pytest_embedded_espemu/",
+]
+pytest_embedded_idf = [
+    "pytest-embedded-idf/pytest_embedded_idf/",
+    "**/site-packages/pytest_embedded_idf/",
+    "**/pytest-embedded-idf/pytest_embedded_idf/",
+]
+pytest_embedded_jtag = [
+    "pytest-embedded-jtag/pytest_embedded_jtag/",
+    "**/site-packages/pytest_embedded_jtag/",
+    "**/pytest-embedded-jtag/pytest_embedded_jtag/",
+]
+pytest_embedded_nuttx = [
+    "pytest-embedded-nuttx/pytest_embedded_nuttx/",
+    "**/site-packages/pytest_embedded_nuttx/",
+    "**/pytest-embedded-nuttx/pytest_embedded_nuttx/",
+]
+pytest_embedded_qemu = [
+    "pytest-embedded-qemu/pytest_embedded_qemu/",
+    "**/site-packages/pytest_embedded_qemu/",
+    "**/pytest-embedded-qemu/pytest_embedded_qemu/",
+]
+pytest_embedded_serial = [
+    "pytest-embedded-serial/pytest_embedded_serial/",
+    "**/site-packages/pytest_embedded_serial/",
+    "**/pytest-embedded-serial/pytest_embedded_serial/",
+]
+pytest_embedded_serial_esp = [
+    "pytest-embedded-serial-esp/pytest_embedded_serial_esp/",
+    "**/site-packages/pytest_embedded_serial_esp/",
+    "**/pytest-embedded-serial-esp/pytest_embedded_serial_esp/",
+]
+pytest_embedded_wokwi = [
+    "pytest-embedded-wokwi/pytest_embedded_wokwi/",
+    "**/site-packages/pytest_embedded_wokwi/",
+    "**/pytest-embedded-wokwi/pytest_embedded_wokwi/",
+]
