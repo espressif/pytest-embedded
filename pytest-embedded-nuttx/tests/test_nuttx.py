@@ -4,6 +4,7 @@ import shutil
 import pytest
 
 
+@pytest.mark.copy_fixture('hello_world_nuttx')
 def test_nuttx_app(testdir):
     testdir.makepyfile("""
         import pytest
@@ -38,6 +39,7 @@ def test_nuttx_app(testdir):
     result.assert_outcomes(passed=3)
 
 
+@pytest.mark.copy_fixture('hello_world_nuttx_mcuboot')
 def test_nuttx_app_mcuboot(testdir):
     testdir.makepyfile("""
         import pytest
@@ -74,6 +76,7 @@ def test_nuttx_app_mcuboot(testdir):
     result.assert_outcomes(passed=3)
 
 
+@pytest.mark.copy_fixture('hello_world_nuttx_virtual_efuse')
 def test_nuttx_app_mcuboot_with_virtual_efuse(testdir):
     """This test takes vefuse.bin in consideration. This is a scenario
     where the bootloader is flashed with virtual efuse enabled, which
@@ -123,6 +126,7 @@ qemu_bin_required = pytest.mark.skipif(
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_nuttx_qemu')
 def test_nuttx_app_qemu(testdir):
     testdir.makepyfile("""
         import pytest

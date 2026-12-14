@@ -21,6 +21,7 @@ def test_qemu_image_defaults_to_app_binary():
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_pexpect_write_efuse(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -68,6 +69,7 @@ def test_pexpect_write_efuse(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_pexpect_by_qemu_xtensa(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -92,6 +94,7 @@ def test_pexpect_by_qemu_xtensa(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_pexpect_make_restart_by_qemu_xtensa(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -120,6 +123,7 @@ def test_pexpect_make_restart_by_qemu_xtensa(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_pexpect_by_qemu_riscv(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -144,6 +148,7 @@ def test_pexpect_by_qemu_riscv(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32', 'esp32_qemu.bin')
 def test_multi_count_qemu(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -170,6 +175,7 @@ def test_multi_count_qemu(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32_flash_enc')
 def test_pre_flash_enc_qemu(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -205,6 +211,7 @@ def test_pre_flash_enc_qemu(testdir):
 
 
 @qemu_bin_required
+@pytest.mark.copy_fixture('unit_test_app_qemu')
 def test_qemu_use_idf_mixin_methods(testdir):
     testdir.makepyfile("""
         import pexpect

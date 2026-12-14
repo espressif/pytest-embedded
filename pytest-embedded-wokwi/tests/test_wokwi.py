@@ -121,6 +121,7 @@ def test_create_diagram_json_does_not_overwrite_existing_custom_diagram(tmp_path
 
 
 @wokwi_token_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_pexpect_by_wokwi_esp32(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -145,6 +146,7 @@ def test_pexpect_by_wokwi_esp32(testdir):
 
 
 @wokwi_token_required
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_pexpect_by_wokwi_esp32_arduino(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -195,6 +197,13 @@ class TestApplySerialInterfaceOverride:
 
             assert result['parts'][0]['attrs']['serialInterface'] == 'USB_SERIAL_JTAG'
             assert result['connections'] == []
+            assert result_path != src
+
+            with open(src) as f:
+                original = json.load(f)
+
+            assert 'serialInterface' not in original['parts'][0].get('attrs', {})
+            assert len(original['connections']) == 2
         finally:
             os.unlink(result_path)
 
@@ -219,46 +228,6 @@ class TestApplySerialInterfaceOverride:
             assert len(result['connections']) == 2
             assert result['connections'][0] == ['btn1:1.l', 'esp32:14', 'blue', ['h-38.4', 'v105.78']]
             assert result['connections'][1] == ['esp32:4', 'led1:A', 'green', ['h0']]
-        finally:
-            os.unlink(result_path)
-
-    def test_does_not_mutate_original_file(self, tmp_path):
-        diagram = {
-            'version': 1,
-            'parts': [{'type': 'board-esp32-devkit-c-v4', 'id': 'esp'}],
-            'connections': [
-                ['esp:TX', '$serialMonitor:RX', ''],
-                ['esp:RX', '$serialMonitor:TX', ''],
-            ],
-        }
-        src = self._write_diagram(tmp_path, diagram)
-        result_path = Wokwi._apply_serial_interface_override(src)
-
-        try:
-            with open(src) as f:
-                original = json.load(f)
-
-            assert 'serialInterface' not in original['parts'][0].get('attrs', {})
-            assert len(original['connections']) == 2
-            assert result_path != src
-        finally:
-            os.unlink(result_path)
-
-    def test_adds_attrs_when_missing(self, tmp_path):
-        diagram = {
-            'version': 1,
-            'parts': [{'type': 'board-esp32-p4-function-ev', 'id': 'esp'}],
-            'connections': [],
-        }
-        src = self._write_diagram(tmp_path, diagram)
-        result_path = Wokwi._apply_serial_interface_override(src)
-
-        try:
-            with open(result_path) as f:
-                result = json.load(f)
-
-            assert result['parts'][0]['attrs'] == {'serialInterface': 'USB_SERIAL_JTAG'}
-            assert result['connections'] == []
         finally:
             os.unlink(result_path)
 
