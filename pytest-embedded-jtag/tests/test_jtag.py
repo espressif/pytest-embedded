@@ -9,6 +9,7 @@ jtag_connection_required = pytest.mark.skipif(
 
 
 @jtag_connection_required
+@pytest.mark.copy_fixture('hello_world_esp32', 'gen_esp32part.py')
 def test_pexpect_by_jtag(testdir):
     testdir.makepyfile(r"""
         import os

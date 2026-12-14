@@ -10,6 +10,7 @@ espemu_bin_required = pytest.mark.skipif(
 
 
 @espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_pexpect_by_espemu(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -34,6 +35,7 @@ def test_pexpect_by_espemu(testdir):
 
 
 @espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_espemu_write_efuse(testdir):
     efuse_path = os.path.join(testdir.tmpdir, 'efuse.bin')
 
@@ -64,6 +66,7 @@ def test_espemu_write_efuse(testdir):
 
 
 @espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_multi_count_espemu(testdir):
     testdir.makepyfile("""
         def test_multi_count_espemu(dut):
@@ -85,6 +88,7 @@ def test_multi_count_espemu(testdir):
 
 
 @espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_unsupported_target_espemu(testdir):
     testdir.makepyfile("""
         def test_unsupported_target_espemu(dut):
@@ -103,6 +107,7 @@ def test_unsupported_target_espemu(testdir):
 
 
 @espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_serial_is_the_fixture(testdir):
     testdir.makepyfile("""
         from pytest_embedded_espemu import EspEmuSerial

@@ -17,19 +17,19 @@ pytest_plugins = [
 @pytest.fixture(autouse=True)
 def copy_fixtures(request: FixtureRequest):
     if 'testdir' not in request.fixturenames:
-        yield
         return
 
     testdir: Testdir = request.getfixturevalue('testdir')
     fixture_dir = os.path.join(os.path.dirname(__file__), 'tests', 'fixtures')
-    for item in os.listdir(fixture_dir):
-        if item == '__pycache__':
-            continue
-
-        if os.path.isfile(os.path.join(fixture_dir, item)):
-            shutil.copy(os.path.join(fixture_dir, item), os.path.join(str(testdir.tmpdir), item))
-        else:
-            shutil.copytree(os.path.join(fixture_dir, item), os.path.join(str(testdir.tmpdir), item))
+    for marker in request.node.iter_markers('copy_fixture'):
+        for name in marker.args:
+            src = os.path.join(fixture_dir, name)
+            dst = os.path.join(str(testdir.tmpdir), name)
+            if not os.path.exists(dst):
+                if os.path.isfile(src):
+                    shutil.copy(src, dst)
+                else:
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__'))
 
     testdir.makepyprojecttoml(
         textwrap.dedent("""
@@ -38,8 +38,6 @@ def copy_fixtures(request: FixtureRequest):
         junit_family = "xunit1"
     """)
     )
-
-    yield
 
 
 @pytest.fixture()
@@ -89,5 +87,8 @@ def temp_disable_packages(monkeypatch, request: FixtureRequest):
 
 
 def pytest_configure(config: Config) -> None:
-    for name, description in {'temp_disable_packages': 'disable packages in function scope'}.items():
+    for name, description in {
+        'temp_disable_packages': 'disable packages in function scope',
+        'copy_fixture': 'copy specified fixtures from tests/fixtures into testdir.tmpdir',
+    }.items():
         config.addinivalue_line('markers', f'{name}: {description}')

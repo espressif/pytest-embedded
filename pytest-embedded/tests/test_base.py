@@ -50,6 +50,7 @@ def test_services(testdir):
     result.assert_outcomes(passed=8)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_fixtures(testdir):
     testdir.makepyfile("""
         import os
@@ -99,6 +100,7 @@ def test_fixtures(testdir):
     result.assert_outcomes(passed=6)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'hello_world_esp32c3')
 def test_multi_count_fixtures(testdir):
     testdir.makepyfile("""
         import pytest

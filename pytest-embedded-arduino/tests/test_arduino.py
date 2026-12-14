@@ -1,6 +1,9 @@
 import os
 
+import pytest
 
+
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_arduino_serial_flash(testdir):
     build_dir = os.path.join(testdir.tmpdir, 'hello_world_arduino', 'build')
     merged_bin = os.path.join(build_dir, 'hello_world_arduino.ino.merged.bin')
@@ -48,6 +51,7 @@ def test_arduino_serial_flash(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_fast_flash_reflash(testdir, caplog):
     """A second flash must succeed using --diff-with fast reflashing."""
     testdir.makepyfile(r"""
@@ -71,6 +75,7 @@ def test_fast_flash_reflash(testdir, caplog):
     assert any('fast-flash: reflashing with references for' in msg for msg in caplog.messages)
 
 
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_erase_flash_removes_refs(testdir):
     """erase_flash must delete all _flashed.bin references."""
     testdir.makepyfile(r"""
@@ -104,6 +109,7 @@ def test_erase_flash_removes_refs(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_no_fast_flash_skips_refs(testdir):
     """--no-fast-flash must not create reference binaries."""
     testdir.makepyfile(r"""

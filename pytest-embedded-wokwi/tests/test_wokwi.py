@@ -121,6 +121,7 @@ def test_create_diagram_json_does_not_overwrite_existing_custom_diagram(tmp_path
 
 
 @wokwi_token_required
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_pexpect_by_wokwi_esp32(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -145,6 +146,7 @@ def test_pexpect_by_wokwi_esp32(testdir):
 
 
 @wokwi_token_required
+@pytest.mark.copy_fixture('hello_world_arduino')
 def test_pexpect_by_wokwi_esp32_arduino(testdir):
     testdir.makepyfile("""
         import pexpect

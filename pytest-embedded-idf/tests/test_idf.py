@@ -13,6 +13,7 @@ toolchain_required = pytest.mark.skipif(
 )
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_idf_serial_flash(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -38,6 +39,7 @@ def test_idf_serial_flash(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_esp_flash_force_flag(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -59,6 +61,7 @@ def test_esp_flash_force_flag(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'hello_world_esp32c3', 'unit_test_app_idf')
 def test_custom_idf_device_dut(testdir):
     p = os.path.join(testdir.tmpdir, 'hello_world_esp32')
     p_c3 = os.path.join(testdir.tmpdir, 'hello_world_esp32c3')
@@ -118,6 +121,7 @@ def test_custom_idf_device_dut(testdir):
     assert junit_report.attrib['tests'] == '6'
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'gen_esp32part.py')
 def test_idf_serial_flash_with_erase_nvs(testdir):
     testdir.makepyfile("""
         import pexpect
@@ -147,6 +151,7 @@ def test_idf_serial_flash_with_erase_nvs(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_idf_serial_flash_with_erase_nvs_but_no_parttool(testdir, capsys, monkeypatch):
     monkeypatch.setenv('IDF_PATH', tempfile.tempdir)
 
@@ -175,6 +180,7 @@ def test_idf_serial_flash_with_erase_nvs_but_no_parttool(testdir, capsys, monkey
     assert 'Partition Tool not found' in capsys.readouterr().out
 
 
+@pytest.mark.copy_fixture('hello_world_esp32c3')
 def test_idf_app(testdir):
     testdir.makepyfile("""
         import pytest
@@ -198,6 +204,7 @@ def test_idf_app(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'hello_world_esp32c3')
 def test_multi_dut_app(testdir):
     testdir.makepyfile("""
         import pytest
@@ -227,6 +234,7 @@ def test_multi_dut_app(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'hello_world_esp32c3', 'gen_esp32part.py')
 def test_multi_dut_autoflash(testdir):
     testdir.makepyfile("""
         import pytest
@@ -257,6 +265,7 @@ def test_multi_dut_autoflash(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'gen_esp32part.py')
 def test_cache_skip_autoflash(testdir, caplog, first_index_of_messages):
     testdir.makepyfile("""
         import pytest
@@ -295,6 +304,7 @@ def test_cache_skip_autoflash(testdir, caplog, first_index_of_messages):
     )
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'gen_esp32part.py')
 def test_cache_skip_autoflash_with_confirm(testdir, caplog, first_index_of_messages):
     testdir.makepyfile("""
         import pytest
@@ -340,6 +350,7 @@ def test_cache_skip_autoflash_with_confirm(testdir, caplog, first_index_of_messa
     )
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_different_build_dir(testdir):
     os.rename(
         os.path.join(testdir.tmpdir, 'hello_world_esp32', 'build'),
@@ -379,6 +390,7 @@ def test_different_build_dir(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'hello_world_esp32c3', 'gen_esp32part.py')
 def test_multi_dut_read_flash(testdir):
     testdir.makepyfile(r"""
         import os
@@ -416,6 +428,7 @@ def test_multi_dut_read_flash(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'unit_test_app_idf', 'gen_esp32part.py')
 def test_flash_another_app(testdir):
     testdir.makepyfile(
         r"""
@@ -446,6 +459,7 @@ def test_flash_another_app(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32', 'gen_esp32part.py')
 def test_flash_with_no_elf_file(testdir):
     testdir.makepyfile(r"""
          import pytest
@@ -471,6 +485,7 @@ def test_flash_with_no_elf_file(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_erase_all(testdir):
     testdir.makepyfile(r"""
         def test_detect_port(dut):
@@ -495,6 +510,7 @@ def test_erase_all(testdir):
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_erase_flash(testdir):
     testdir.makepyfile(r"""
         def test_detect_port(dut):
@@ -519,6 +535,7 @@ def test_erase_flash(testdir):
 
 @pytest.mark.skipif(platform.machine() != 'x86_64', reason='The test is intended to be run on an x86_64 machine.')
 @pytest.mark.temp_disable_packages('pytest_embedded_serial')
+@pytest.mark.copy_fixture('hello_world_linux')
 def test_hello_world_linux(testdir):
     testdir.makepyfile(r"""
         import pytest
@@ -544,6 +561,7 @@ def test_hello_world_linux(testdir):
 
 
 @pytest.mark.skipif(platform.machine() != 'x86_64', reason='The test is intended to be run on an x86_64 machine.')
+@pytest.mark.copy_fixture('unit_test_app_linux')
 def test_unity_tester_with_linux(testdir):
     testdir.makepyfile(r"""
 
@@ -576,7 +594,10 @@ def test_unity_tester_with_linux(testdir):
 @toolchain_required
 @pytest.mark.parametrize(
     'coredump_type',
-    ['flash', 'uart'],
+    [
+        pytest.param('flash', marks=pytest.mark.copy_fixture('hello_world_esp32_coredump_flash')),
+        pytest.param('uart', marks=pytest.mark.copy_fixture('hello_world_esp32_coredump_uart')),
+    ],
 )
 def test_check_coredump(testdir, coredump_type, caplog, first_index_of_messages):
     testdir.makepyfile(rf"""
@@ -605,6 +626,7 @@ def test_check_coredump(testdir, coredump_type, caplog, first_index_of_messages)
 
 
 @toolchain_required
+@pytest.mark.copy_fixture('hello_world_esp32c3_panic')
 def test_check_panic(testdir, caplog, first_index_of_messages):
     testdir.makepyfile(r"""
         import pexpect
@@ -638,6 +660,7 @@ def test_check_panic(testdir, caplog, first_index_of_messages):
 
 
 @toolchain_required
+@pytest.mark.copy_fixture('hello_world_esp32c3_panic')
 def test_skip_check_coredump(testdir, caplog, first_index_of_messages):
     testdir.makepyfile(r"""
         import pexpect
@@ -703,6 +726,7 @@ def test_idf_parse_test_menu():
     assert test_menu[2].subcases[1]['name'] == 'ledc_cpu_reset_test_second_stage'
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_idf_multi_hard_reset_and_expect(testdir):
     testdir.makepyfile(r"""
         def test_idf_hard_reset_and_expect(dut):
@@ -761,6 +785,7 @@ def test_select_to_run():
 
 
 @pytest.mark.parametrize('reset', [True, False])
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_dut_run_all_single_board_cases(testdir, reset):
     testdir.makepyfile(rf"""
         def test_dut_run_all_single_board_cases(dut):
@@ -799,6 +824,7 @@ def test_dut_run_all_single_board_cases(testdir, reset):
     assert 'normal case stuck: infinite loop' in testcases[2][0].attrib['message']
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_dut_run_all_single_board_cases_group(testdir):
     testdir.makepyfile(r"""
         def test_dut_run_all_single_board_cases(dut):
@@ -826,6 +852,7 @@ def test_dut_run_all_single_board_cases_group(testdir):
     assert junit_report.attrib['tests'] == '2'
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_dut_run_all_single_board_cases_invert_group(testdir):
     testdir.makepyfile(r"""
         def test_dut_run_all_single_board_cases(dut):
@@ -851,6 +878,7 @@ def test_dut_run_all_single_board_cases_invert_group(testdir):
     assert junit_report.attrib['tests'] == '1'
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_dut_run_all_single_board_cases_by_names(testdir):
     testdir.makepyfile(r"""
         def test_dut_run_all_single_board_cases(dut):
@@ -881,6 +909,7 @@ def test_dut_run_all_single_board_cases_by_names(testdir):
         assert testcase.attrib['is_unity_case'] == '1'
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_unity_test_case_runner_without_reset(testdir):
     testdir.makepyfile(r"""
         def test_unity_test_case_runner_without_reset(unity_tester):
@@ -914,6 +943,7 @@ def test_unity_test_case_runner_without_reset(testdir):
     assert junit_report.attrib['tests'] == '1'
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_unity_test_case_runner_with_reset(testdir):
     testdir.makepyfile(r"""
         def test_unity_test_case_runner_without_reset(unity_tester):
@@ -947,6 +977,7 @@ def test_unity_test_case_runner_with_reset(testdir):
     assert junit_report.attrib['tests'] == '2'
 
 
+@pytest.mark.copy_fixture('hello_world_esp32')
 def test_erase_all_with_port_cache(testdir):
     testdir.makepyfile(r"""
         def test_erase_all_with_port_cache_case1(dut):
@@ -973,6 +1004,7 @@ def test_erase_all_with_port_cache(testdir):
     result.assert_outcomes(passed=2)
 
 
+@pytest.mark.copy_fixture('unit_test_app_idf')
 def test_preserve_python_tests_with_failures(testdir):
     testdir.makepyfile(r"""
         def test_python_case(dut):
