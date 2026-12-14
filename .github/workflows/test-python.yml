@@ -4,8 +4,10 @@ on:
   pull_request:
     paths:
       - "**.py"
+      - pyproject.toml
       - "*/pyproject.toml"
       - .github/workflows/test-python.yml
+      - .github/workflows/report.yml
       - "!docs/**"
 
 # cancel jobs if new commit pushed
@@ -183,3 +185,21 @@ jobs:
             pytest-${{ matrix.python-version }}-${{ matrix.arch }}.xml
             coverage-${{ matrix.python-version }}-${{ matrix.arch }}.xml
             coverage-data-${{ matrix.python-version }}-${{ matrix.arch }}
+
+  aggregate-coverage:
+    if: ${{ !cancelled() }}
+    needs: [test-qemu, test-espemu, test-python]
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: espressif/idf-ci/.github/actions/aggregate-pytest-coverage@main
+        with:
+          expected-shards: >-
+            test-results-qemu
+            test-results-espemu
+            test-results-3.10-ARM64
+            test-results-3.14-X64

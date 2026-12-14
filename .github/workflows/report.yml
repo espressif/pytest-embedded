@@ -8,96 +8,69 @@ on:
 
 permissions:
   actions: read
-  checks: write
-  contents: read
   pull-requests: write
 
 jobs:
   report:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
+      - name: Find the open PR for this run
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -o pipefail
+          number=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f "head=${HEAD_REPOSITORY%%/*}:$HEAD_BRANCH" -f state=open \
+            | jq -sr --arg sha "$HEAD_SHA" --arg head "$HEAD_REPOSITORY" --arg base "$GITHUB_REPOSITORY" \
+              '[.[][] | select(.head.sha == $sha and .head.repo.full_name == $head and .base.repo.full_name == $base)]
+               | if length == 1 then .[0].number else empty end')
+          printf 'number=%s\n' "$number" >> "$GITHUB_OUTPUT"
+
       - name: Download test results
+        if: steps.pr.outputs.number != ''
         uses: dawidd6/action-download-artifact@v21
         with:
-          workflow: ${{ github.event.workflow_run.workflow_id }}
           run_id: ${{ github.event.workflow_run.id }}
           name_is_regexp: true
-          name: "test-results-.*"
+          name: '^test-results-[a-zA-Z0-9._-]+$'
           path: ${{ runner.temp }}/test-results
           if_no_artifact_found: ignore
 
-      - name: Read PR number
-        id: pr-number
+      - name: Prepare coverage table
+        if: steps.pr.outputs.number != ''
+        id: files
         run: |
-          PR_FILE=$(find "${{ runner.temp }}/test-results" -name pr_number.txt | head -n 1)
-          if [ -n "$PR_FILE" ] && [ -f "$PR_FILE" ]; then
-            echo "PR_NUMBER=$(cat "$PR_FILE")" >> $GITHUB_ENV
-          else
-            echo "No pr_number.txt found, skipping comment."
-            exit 0
-          fi
-
-      - name: Checkout PR head
-        if: env.PR_NUMBER != ''
-        uses: actions/checkout@v7
-        with:
-          ref: refs/pull/${{ env.PR_NUMBER }}/head
-
-      - uses: actions/setup-python@v6
-        if: env.PR_NUMBER != ''
-        with:
-          python-version: "3.14"
-
-      - name: Combine coverage and JUnit reports
-        if: env.PR_NUMBER != ''
-        run: |
-          pip install coverage junitparser
-          mapfile -t COV_FILES < <(find "${{ runner.temp }}/test-results" -name "coverage-data-*" | sort)
-          if [ ${#COV_FILES[@]} -gt 0 ]; then
-            coverage combine --keep "${COV_FILES[@]}"
-            coverage xml -o coverage-total.xml
-            coverage report
-          fi
-
-          mapfile -t XML_FILES < <(find "${{ runner.temp }}/test-results" -name "pytest-*.xml" | sort)
-          if [ ${#XML_FILES[@]} -gt 0 ]; then
-            junitparser merge "${XML_FILES[@]}" pytest-total.xml
-          fi
-
-      - name: Prepare multiple files string
-        if: env.PR_NUMBER != ''
-        id: generate-files
-        run: |
-          MULTIPLE_FILES=""
-          if [ -f "coverage-total.xml" ]; then
-            if [ -f "pytest-total.xml" ]; then
-              MULTIPLE_FILES="Total, coverage-total.xml, pytest-total.xml"$'\n'
-            else
-              MULTIPLE_FILES="Total, coverage-total.xml"$'\n'
-            fi
-          fi
-
-          for xml_file in $(find "${{ runner.temp }}/test-results" -name "pytest-*.xml" | sort); do
-            dir_name=$(dirname "$xml_file")
-            # title from directory name test-results-qemu -> qemu
-            title=$(basename "$dir_name" | sed 's/^test-results-//')
-            # Capitalize first letter and replace hyphens with spaces
-            title=$(echo "$title" | awk '{print toupper(substr($0,1,1)) substr($0,2)}' | tr '-' ' ')
-
-            cov_file=$(find "$dir_name" -name "coverage-*.xml" | head -n 1)
-            # Add to multiple files string
-            MULTIPLE_FILES="${MULTIPLE_FILES}${title}, ${cov_file}, ${xml_file}"$'\n'
-          done
-
+          root="$RUNNER_TEMP/test-results"
+          summary="$root/test-results-coverage-summary"
           {
-            echo "FILES<<EOF"
-            printf '%s' "$MULTIPLE_FILES"
-            echo "EOF"
+            echo 'FILES<<EOF'
+            if [ -f "$summary/coverage-total.xml" ]; then
+              title=Partial
+              if [ -f "$summary/complete.txt" ]; then title=Total; fi
+              printf '%s, %s\n' "$title" "$summary/coverage-total.xml"
+            fi
+            for dir in "$root"/test-results-*; do
+              for xml_file in "$dir"/pytest-*.xml; do
+                name=${xml_file##*/}
+                if [[ ! "$name" =~ ^pytest-[a-zA-Z0-9._-]+\.xml$ ]]; then continue; fi
+                cov_file="$dir/coverage-${name#pytest-}"
+                if [ ! -f "$xml_file" ] || [ ! -f "$cov_file" ]; then continue; fi
+                title=${dir##*/test-results-}
+                title=$(tr '-' ' ' <<< "${title^}")
+                printf '%s, %s, %s\n' "$title" "$cov_file" "$xml_file"
+              done
+            done
+            echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
       - name: Comment on PR
+        if: steps.pr.outputs.number != '' && steps.files.outputs.FILES != ''
         uses: MishaKav/pytest-coverage-comment@v1
-        if: env.PR_NUMBER != '' && steps.generate-files.outputs.FILES != ''
         with:
-          issue-number: ${{ env.PR_NUMBER }}
-          multiple-files: ${{ steps.generate-files.outputs.FILES }}
+          issue-number: ${{ steps.pr.outputs.number }}
+          multiple-files: ${{ steps.files.outputs.FILES }}
