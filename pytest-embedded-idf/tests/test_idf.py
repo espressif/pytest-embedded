@@ -381,6 +381,7 @@ def test_different_build_dir(testdir):
 
 def test_multi_dut_read_flash(testdir):
     testdir.makepyfile(r"""
+        import os
         import pytest
         import pexpect
 
@@ -391,8 +392,10 @@ def test_multi_dut_read_flash(testdir):
             dut[1].expect('Hash of data verified.', timeout=5)
             dut[1].expect_exact('Hello world!', timeout=5)
 
-            serial[0].dump_flash(partition='phy_init', output='./test.bin')
-            serial[1].dump_flash(partition='phy_init', output='./test.bin')
+            serial[0].dump_flash(partition='phy_init', output='./test_0.bin')
+            serial[1].dump_flash(partition='phy_init', output='./test_1.bin')
+            assert os.path.getsize('./test_0.bin') == app[0].partition_table['phy_init']['size']
+            assert os.path.getsize('./test_1.bin') == app[1].partition_table['phy_init']['size']
 
             dut[0].expect_exact('Hello world!', timeout=5)
             dut[1].expect_exact('Hello world!', timeout=5)
@@ -1006,27 +1009,6 @@ def test_preserve_python_tests_with_failures(testdir):
     assert junit_report[2].find('failure') is not None
 
 
-def test_esp_bool_parser_returned_values(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-    from esp_bool_parser import SOC_HEADERS, SUPPORTED_TARGETS
-
-    assert SOC_HEADERS == {
-        'esp32': {'SOC_A': 0, 'SOC_B': 1, 'SOC_C': 0},
-        'esp32s2': {'SOC_A': 0, 'SOC_B': 0, 'SOC_C': 0},
-        'esp32c3': {'SOC_A': 1, 'SOC_B': 1, 'SOC_C': 1},
-        'esp32s3': {'SOC_A': 1, 'SOC_B': 0, 'SOC_C': 1},
-        'esp32c2': {'SOC_A': 0, 'SOC_B': 1, 'SOC_C': 0},
-        'esp32c6': {'SOC_A': 1, 'SOC_B': 0, 'SOC_C': 0},
-        'esp32h2': {'SOC_A': 0, 'SOC_B': 1, 'SOC_C': 1},
-        'esp32p4': {'SOC_A': 0, 'SOC_B': 0, 'SOC_C': 1},
-        'linux': {},
-        'esp32c5': {'SOC_A': 1, 'SOC_B': 1, 'SOC_C': 0},
-        'esp32c61': {'SOC_A': 0, 'SOC_B': 0, 'SOC_C': 1},
-        'esp32h21': {'SOC_A': 0, 'SOC_B': 0, 'SOC_C': 0},
-    }
-    assert SUPPORTED_TARGETS == ['esp32', 'esp32s2', 'esp32c3', 'esp32s3', 'esp32c2', 'esp32c6', 'esp32h2', 'esp32p4']
-
-
 def test_skip_if_soc(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
     monkeypatch.setenv('IDF_PATH', str(testdir))
     from esp_bool_parser import SOC_HEADERS, SUPPORTED_TARGETS
@@ -1095,94 +1077,15 @@ def test_skip_if_soc_target_in_args(testdir, copy_mock_esp_idf, monkeypatch):  #
 
     """)
 
-    results = [
-        (run_pytest_with_target('auto'), {'passed': 1, 'failed': 0, 'skipped': 0}),
-        (run_pytest_with_target('esp32|esp32'), {'passed': 1, 'failed': 0, 'skipped': 0}),
-    ]
-
-    for result, expected in results:
+    for target, expected, warns in [
+        ('auto', {'passed': 1, 'failed': 0, 'skipped': 0}, True),
+        ('esp32|esp32', {'passed': 1, 'failed': 0, 'skipped': 0}, True),
+        ('esp32', {'passed': 1, 'failed': 0, 'skipped': 0}, False),
+        ('esp32c3', {'passed': 0, 'failed': 0, 'skipped': 1}, False),
+    ]:
+        result = run_pytest_with_target(target)
         result.assert_outcomes(**expected)
-
-
-def test_expand_target_values_supported_targets(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-
-    from esp_bool_parser import SUPPORTED_TARGETS
-    from pytest_embedded_idf.utils import _expand_target_values
-
-    values = [['param_1', 'supported_targets', 'param_2']]
-    result = _expand_target_values(values, 1)
-    assert len(result) == len(SUPPORTED_TARGETS)
-    for target, expanded in zip(SUPPORTED_TARGETS, result):
-        assert expanded == ['param_1', target, 'param_2']
-
-
-def test_expand_target_values_preview_targets(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-
-    from esp_bool_parser import PREVIEW_TARGETS
-    from pytest_embedded_idf.utils import _expand_target_values
-
-    """Test expansion of preview_targets"""
-    values = [['param_1', 'preview_targets', 'param_2']]
-    result = _expand_target_values(values, 1)
-
-    assert len(result) == len(PREVIEW_TARGETS)
-    for target, expanded in zip(PREVIEW_TARGETS, result):
-        assert expanded == ['param_1', target, 'param_2']
-
-
-def test_expand_target_values_specific_target(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-
-    from esp_bool_parser import SUPPORTED_TARGETS
-    from pytest_embedded_idf.utils import _expand_target_values
-
-    """Test handling of specific target"""
-    values = [['param_1', 'esp32', 'param_2'], ['param_3', 'supported_targets', 'param_4']]
-    result = _expand_target_values(values, 1)
-
-    assert len(result) == 1 + len(SUPPORTED_TARGETS)
-    assert result == [['param_1', 'esp32', 'param_2']] + [['param_3', _t, 'param_4'] for _t in SUPPORTED_TARGETS]
-
-
-def test_process_pytest_value_simple(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    """Test processing of simple parameter values"""
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-
-    from pytest_embedded_idf.utils import _process_pytest_value
-
-    value = 'simple_value'
-    result = _process_pytest_value(value, -1)
-    assert result == 'simple_value'
-
-
-def test_process_pytest_value_with_single_mark(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    """Test processing value with a single pytest mark"""
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-    from pytest_embedded_idf.utils import _process_pytest_value
-
-    mark = pytest.mark.skip(reason='test')
-    value = ['param1', 'param2', (mark,)]
-    result = _process_pytest_value(value, 2)
-
-    assert result == pytest.param(*('param1', 'param2'), marks=(mark))
-    assert result.marks == (mark,)
-    assert result.values == ('param1', 'param2')
-
-
-def test_process_pytest_value_with_multiple_marks(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    """Test processing value with multiple pytest marks"""
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-    from pytest_embedded_idf.utils import _process_pytest_value
-
-    marks = (pytest.mark.skip(reason='test'), pytest.mark.xfail())
-    value = ['param1', 'param2', marks]
-    result = _process_pytest_value(value, 2)
-
-    assert result == pytest.param(*('param1', 'param2'), marks=marks)
-    assert result.marks == marks
-    assert result.values == ('param1', 'param2')
+        assert ('Ignoring pytest.mark.skip_if_soc' in result.stdout.str()) is warns
 
 
 def test_idf_parametrize_basic(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
@@ -1195,7 +1098,6 @@ def test_idf_parametrize_basic(testdir, copy_mock_esp_idf, monkeypatch):  # noqa
         pass
 
     markers = [mark for mark in test_func.pytestmark if mark.name == 'parametrize']
-    assert len(markers) == 1
     assert markers == [
         (
             pytest.mark.parametrize(
@@ -1204,77 +1106,54 @@ def test_idf_parametrize_basic(testdir, copy_mock_esp_idf, monkeypatch):  # noqa
                 indirect=True,
             )
         ).mark
-    ]  # Changed to indirect=True
-    assert markers[0].args[0] == 'param'
-    assert markers[0].args[1] == [
-        pytest.param(*('value1',), marks=(), id=None),
-        pytest.param(*('value2',), marks=(), id=None),
     ]
 
 
 def test_idf_parametrize_with_target(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
     """Test parametrize with target expansion"""
     monkeypatch.setenv('IDF_PATH', str(testdir))
-    from esp_bool_parser import SUPPORTED_TARGETS
+    from esp_bool_parser import PREVIEW_TARGETS, SUPPORTED_TARGETS
     from pytest_embedded_idf.utils import idf_parametrize
 
-    @idf_parametrize('target,param', [('supported_targets', 'something')], indirect=True)
+    @idf_parametrize(
+        'target,param',
+        [('esp32', 'explicit'), ('supported_targets', 'supported'), ('preview_targets', 'preview')],
+        indirect=True,
+    )
     def test_func():
         pass
 
     markers = [mark for mark in test_func.pytestmark if mark.name == 'parametrize']
-    assert len(markers) == 1
-
-    expected_params = [pytest.param(*(target, 'something'), marks=(), id=None) for target in SUPPORTED_TARGETS]
-
-    assert markers == [(pytest.mark.parametrize('target,param', expected_params, indirect=True)).mark]
-
-    assert markers[0].args[0] == 'target,param'
-    assert markers[0].args[1] == expected_params
+    expected_params = (
+        [pytest.param('esp32', 'explicit', marks=(), id=None)]
+        + [pytest.param(target, 'supported', marks=(), id=None) for target in SUPPORTED_TARGETS]
+        + [pytest.param(target, 'preview', marks=(), id=None) for target in PREVIEW_TARGETS]
+    )
+    assert markers == [pytest.mark.parametrize('target,param', expected_params, indirect=True).mark]
 
 
-def test_idf_parametrize_with_marker(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
+@pytest.mark.parametrize(
+    'marks, expected_marks',
+    [
+        (pytest.mark.skip(reason='test'), (pytest.mark.skip(reason='test'),)),
+        (
+            (pytest.mark.skip(reason='test'), pytest.mark.skip(reason='wait for fix')),
+            (pytest.mark.skip(reason='test'), pytest.mark.skip(reason='wait for fix')),
+        ),
+    ],
+)
+def test_idf_parametrize_with_markers(testdir, copy_mock_esp_idf, monkeypatch, marks, expected_marks):  # noqa: ARG001
     """Test parametrize with pytest markers"""
     monkeypatch.setenv('IDF_PATH', str(testdir))
     from pytest_embedded_idf.utils import idf_parametrize
-
-    mark = pytest.mark.skip(reason='test')
-
-    @idf_parametrize('param,markers', [('something', mark)], indirect=True)
-    def test_func():
-        pass
-
-    markers = [mark for mark in test_func.pytestmark if mark.name == 'parametrize']
-    assert len(markers) == 1
-
-    expected_params = [pytest.param(*('something',), marks=(mark,), id=None)]
-
-    assert markers == [(pytest.mark.parametrize('param', expected_params, indirect=True)).mark]
-
-    assert markers[0].args[0] == 'param'
-    assert markers[0].args[1] == expected_params
-
-
-def test_idf_parametrize_with_markers(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001
-    """Test parametrize with pytest markers"""
-    monkeypatch.setenv('IDF_PATH', str(testdir))
-    from pytest_embedded_idf.utils import idf_parametrize
-
-    marks = (pytest.mark.skip(reason='test'), pytest.mark.skip(reason='wait for fix'))
 
     @idf_parametrize('param,markers', [('something', marks)], indirect=True)
     def test_func():
         pass
 
     markers = [mark for mark in test_func.pytestmark if mark.name == 'parametrize']
-    assert len(markers) == 1
-
-    expected_params = [pytest.param(*('something',), marks=marks, id=None)]
-
-    assert markers == [(pytest.mark.parametrize('param', expected_params, indirect=True)).mark]
-
-    assert markers[0].args[0] == 'param'
-    assert markers[0].args[1] == expected_params
+    expected_params = [pytest.param('something', marks=expected_marks, id=None)]
+    assert markers == [pytest.mark.parametrize('param', expected_params, indirect=True).mark]
 
 
 def test_idf_parametrize_invalid_params(testdir, copy_mock_esp_idf, monkeypatch):  # noqa: ARG001

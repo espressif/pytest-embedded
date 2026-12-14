@@ -48,32 +48,7 @@ def test_arduino_serial_flash(testdir):
     result.assert_outcomes(passed=1)
 
 
-def test_fast_flash_saves_refs(testdir):
-    """After the first flash, _flashed.bin references must be created."""
-    testdir.makepyfile(r"""
-        from pathlib import Path
-
-        def test_refs_created(dut):
-            dut.expect('Hello Arduino!')
-            build = Path(dut.serial.app.binary_path)
-            for _, binary in dut.serial.app.flash_files:
-                p = Path(binary)
-                ref = build / (p.stem + '_flashed' + p.suffix)
-                assert ref.exists(), f'{ref.name} should exist after first flash'
-    """)
-
-    result = testdir.runpytest(
-        '-s',
-        '--embedded-services',
-        'arduino,esp',
-        '--build-dir',
-        os.path.join(testdir.tmpdir, 'hello_world_arduino', 'build'),
-    )
-
-    result.assert_outcomes(passed=1)
-
-
-def test_fast_flash_reflash(testdir):
+def test_fast_flash_reflash(testdir, caplog):
     """A second flash must succeed using --diff-with fast reflashing."""
     testdir.makepyfile(r"""
         def test_reflash(dut):
@@ -88,9 +63,12 @@ def test_fast_flash_reflash(testdir):
         'arduino,esp',
         '--build-dir',
         os.path.join(testdir.tmpdir, 'hello_world_arduino', 'build'),
+        '--log-cli-level',
+        'INFO',
     )
 
     result.assert_outcomes(passed=1)
+    assert any('fast-flash: reflashing with references for' in msg for msg in caplog.messages)
 
 
 def test_erase_flash_removes_refs(testdir):
@@ -105,7 +83,7 @@ def test_erase_flash_removes_refs(testdir):
                 build / (Path(b).stem + '_flashed' + Path(b).suffix)
                 for _, b in dut.serial.app.flash_files
             ]
-            assert any(r.exists() for r in refs), 'refs should exist after first flash'
+            assert all(r.exists() for r in refs), 'refs should exist after first flash'
 
             dut.serial.erase_flash()
             for ref in refs:

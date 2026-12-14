@@ -94,7 +94,7 @@ jobs:
 
       - name: Run esp-emu tests
         run: |
-          pytest pytest-embedded-espemu/tests/test_espemu.py \
+          pytest pytest-embedded-espemu/tests \
             --junitxml pytest-espemu.xml \
             --cov-report=xml:coverage-espemu.xml \
             --cov=pytest_embedded \

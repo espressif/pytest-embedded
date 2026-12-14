@@ -15,7 +15,12 @@ pytest_plugins = [
 
 
 @pytest.fixture(autouse=True)
-def copy_fixtures(testdir: Testdir):
+def copy_fixtures(request: FixtureRequest):
+    if 'testdir' not in request.fixturenames:
+        yield
+        return
+
+    testdir: Testdir = request.getfixturevalue('testdir')
     fixture_dir = os.path.join(os.path.dirname(__file__), 'tests', 'fixtures')
     for item in os.listdir(fixture_dir):
         if item == '__pycache__':
@@ -76,6 +81,8 @@ def temp_disable_packages(monkeypatch, request: FixtureRequest):
         return
 
     packages = temp_marker.args
+    for pkg in packages:
+        monkeypatch.setitem(sys.modules, pkg, None)
     for name in list(sys.modules):
         if name in packages or name.split('.')[0] in packages:
             monkeypatch.setitem(sys.modules, name, None)

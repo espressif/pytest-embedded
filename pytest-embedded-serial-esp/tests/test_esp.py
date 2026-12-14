@@ -3,28 +3,6 @@ import re
 import pytest
 
 
-def test_detect_port(testdir):
-    testdir.makepyfile(
-        """
-        def test_detect_port(dut):
-            assert dut[0].serial.target == 'esp32s2'
-            assert dut[1].serial.target == 'esp32'
-    """
-    )
-
-    result = testdir.runpytest(
-        '-s',
-        '--count',
-        2,
-        '--embedded-services',
-        'esp',
-        '--target',
-        'esp32s2|esp32',
-    )
-
-    result.assert_outcomes(passed=1)
-
-
 def test_detect_port_with_cache(testdir, caplog, first_index_of_messages):
     testdir.makepyfile(
         """
@@ -74,12 +52,14 @@ def test_detect_port_with_local_cache(testdir):
 
     def test_empty_port_target_cache_before_init_devices(port_target_cache):
         assert isinstance(port_target_cache, dict)
-        assert port_target_cache == pytest.global_port_target_cache
+        assert port_target_cache == {}
 
     def test_init_devices(dut, port_target_cache):
-        pytest.global_port_target_cache = port_target_cache
+        assert len(port_target_cache) == 2
+        pytest.global_port_target_cache = dict(port_target_cache)
 
-    def test_empty_port_target_cache_after_init_devices(port_target_cache):
+    def test_port_target_cache_after_init_devices(port_target_cache):
+        assert len(port_target_cache) == 2
         assert port_target_cache == pytest.global_port_target_cache
     """)
     result = testdir.runpytest(
@@ -97,6 +77,7 @@ def test_detect_port_with_local_cache(testdir):
     import pytest
 
     def test_load_local_saved_port_target_cache(port_target_cache):
+        assert len(port_target_cache) == 2
         assert port_target_cache == pytest.global_port_target_cache
     """)
     result = testdir.runpytest(
