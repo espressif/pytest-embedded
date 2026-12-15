@@ -16,8 +16,8 @@ def test_hello_world(dut):
 )
 def test_serial_tcp(dut, redirect):
     with redirect():
-        live_print_call('esptool.py --port socket://localhost:5555 --no-stub --chip esp32 read_mac', shell=True)
+        live_print_call('esptool --port socket://localhost:5555 --no-stub --chip esp32 read-mac', shell=True)
 
-    dut.expect('Serial port socket://localhost:5555')  # expect from what esptool.py printed to sys.stdout
+    dut.expect('Serial port socket://localhost:5555')  # expect from what esptool printed to sys.stdout
     dut.expect('MAC:')
     dut.expect('Hard resetting via RTS pin...')

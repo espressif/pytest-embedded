@@ -2,7 +2,7 @@ import logging
 
 
 def test_hello_world(dut):
-    # expect from what esptool.py printed to sys.stdout
+    # expect from what esptool printed to sys.stdout
     dut.expect('Hash of data verified.')
 
     # now the `dut.expect` would return a `re.Match` object if succeeded

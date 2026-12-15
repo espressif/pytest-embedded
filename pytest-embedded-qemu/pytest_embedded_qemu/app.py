@@ -85,13 +85,13 @@ class IdfFlashImageMaker:
         """
         live_print_call(
             [
-                'esptool.py',
+                'esptool',
                 '--chip',
                 self.app.target,
                 'merge-bin',
                 '-o',
                 self.image_path,
-                '--fill-flash-size',
+                '--pad-to-size',
                 self.qemu_flash_size,
                 *self.app.write_flash_args,
             ],
@@ -106,8 +106,8 @@ class IdfFlashImageMaker:
     def _write_encrypted_bin(self, seek: int = 0):
         live_print_call(
             [
-                'espsecure.py',
-                'encrypt_flash_data',
+                'espsecure',
+                'encrypt-flash-data',
                 '--keyfile',
                 self.app.keyfile,
                 '--output',
