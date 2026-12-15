@@ -4,10 +4,11 @@ A `pytest-embedded` service for testing [Arduino](https://www.arduino.cc/) sketc
 
 #### Service Activation
 
-Activate this service by passing `arduino` to `--embedded-services`. Typically combined with `esp` to enable flashing and serial monitoring:
+Activate this service by passing `arduino` to `--embedded-services`. Typically combined with `esp` to enable flashing and serial monitoring, or with `espemu` / `qemu` / `wokwi` to run without hardware:
 
 ```shell
 pytest --embedded-services esp,arduino --app-path /path/to/arduino-build
+pytest --embedded-services arduino,espemu --app-path /path/to/arduino-build
 ```
 
 #### Extra Functionalities

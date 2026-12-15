@@ -383,7 +383,7 @@ Options in the ``embedded-espemu`` group configure lightweight Espressif SoC emu
    -  -  ``--espemu-image-path``
       -  string
       -  ``"<app_path>/<build_dir>/espemu_image.bin"``
-      -  Path to the merged flash image for ``esp-emu``.
+      -  Path to the merged flash image for ``esp-emu``. Arduino uses ``.ino.merged.bin`` when present, otherwise merges from ``flash_args``.
 
    -  -  ``--espemu-prog-path``
       -  string

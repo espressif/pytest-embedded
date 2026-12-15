@@ -45,25 +45,23 @@ class EspEmuApp(IdfApp):
         Encrypt the merged image with the flash encryption key, as the ROM would
         have written it.
         """
+        cmd = [sys.executable, '-m', 'espsecure', 'encrypt-flash-data']
+        # The original ESP32 has its own scheme, espsecure's default: AES-256
+        # with the key tweaked by the flash address. Every later chip uses
+        # XTS-AES.
+        if self.target != 'esp32':
+            cmd.append('--aes-xts')
+        cmd += [
+            '--keyfile',
+            self.keyfile,
+            '--output',
+            self.encrypted_image_path,
+            '--address',
+            str(seek),
+            self.image_path,
+        ]
         with contextlib.redirect_stdout(self._q):
-            live_print_call(
-                [
-                    sys.executable,
-                    '-m',
-                    'espsecure',
-                    'encrypt-flash-data',
-                    # every target the emulator supports encrypts flash with
-                    # XTS-AES, not the scheme the original esp32 uses
-                    '--aes-xts',
-                    '--keyfile',
-                    self.keyfile,
-                    '--output',
-                    self.encrypted_image_path,
-                    '--address',
-                    str(seek),
-                    self.image_path,
-                ],
-            )
+            live_print_call(cmd)
 
     def create_image(self) -> None:
         """

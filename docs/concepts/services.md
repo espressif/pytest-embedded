@@ -31,6 +31,7 @@ graph LR
 
     pytest-embedded-arduino -->|optional, support test on espressif chips| pytest-embedded-serial-esp
     pytest-embedded-arduino -->|optional, support test on qemu| pytest-embedded-qemu
+    pytest-embedded-arduino -->|optional, support test on esp-emu| pytest-embedded-espemu
     pytest-embedded-arduino -->|optional, support test on wokwi| pytest-embedded-wokwi
 ```
 
