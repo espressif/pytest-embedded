@@ -1,9 +1,11 @@
+import io
 import os
 import shutil
 from types import SimpleNamespace
 
 import pytest
 from pytest_embedded_espemu import DEFAULT_IMAGE_FN
+from pytest_embedded_espemu.app import EspEmuApp
 from pytest_embedded_espemu.espemu import EspEmu
 from pytest_embedded_idf.app import FlashFile
 
@@ -127,6 +129,53 @@ def test_serial_is_the_fixture(testdir):
     )
 
     result.assert_outcomes(passed=1)
+
+
+@espemu_bin_required
+@pytest.mark.copy_fixture('hello_world_esp32_flash_enc')
+def test_pre_flash_enc_espemu_esp32(testdir):
+    testdir.makepyfile("""
+        def test_pre_flash_enc_espemu_esp32(dut):
+            dut.expect('Hello world!', timeout=120)
+    """)
+
+    app_path = os.path.join(testdir.tmpdir, 'hello_world_esp32_flash_enc')
+
+    result = testdir.runpytest(
+        '-s',
+        '--embedded-services',
+        'idf,espemu',
+        '--app-path',
+        app_path,
+        '--espemu-efuse-path',
+        os.path.join(app_path, 'pre_encryption_efuses.bin'),
+        '--encrypt',
+        'true',
+        '--keyfile',
+        os.path.join(app_path, 'pre_encryption_key.bin'),
+    )
+
+    result.assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize(('target', 'xts'), [('esp32', False), ('esp32c3', True), ('esp32s3', True)])
+def test_encrypted_image_scheme_follows_target(monkeypatch, target, xts):
+    calls = []
+    monkeypatch.setattr('pytest_embedded_espemu.app.live_print_call', lambda cmd, **_kwargs: calls.append(cmd))
+    app = SimpleNamespace(
+        target=target,
+        keyfile='key.bin',
+        encrypted_image_path='encrypted.bin',
+        image_path='image.bin',
+        _q=io.StringIO(),
+    )
+
+    EspEmuApp._write_encrypted_image(app, seek=0x1000)
+
+    (cmd,) = calls
+    assert ('--aes-xts' in cmd) is xts
+    assert cmd[cmd.index('--address') + 1] == str(0x1000)
+    assert cmd[-1] == 'image.bin'
 
 
 def test_espemu_image_defaults_to_app_binary():
