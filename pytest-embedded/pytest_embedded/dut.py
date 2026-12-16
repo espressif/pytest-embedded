@@ -61,6 +61,10 @@ class Dut(_InjectMixinCls):
                 project_root=self._meta.junit_project_root if self._meta else None,
                 build_path=self.app.binary_path,
             )
+            if self._meta and self._meta.junit_reports is not None:
+                # Another test can reuse this log path. Capture the XML while it belongs to this test.
+                with open(junit_report, encoding='utf-8') as report:
+                    self._meta.junit_reports[junit_report] = report.read()
             logging.info(f'Created unity output junit report: {junit_report}')
 
     def write(self, s: AnyStr) -> None:

@@ -405,6 +405,19 @@ Options in the ``embedded-espemu`` group configure lightweight Espressif SoC emu
       -  ``None``
       -  Additional arguments appended to the ``esp-emu`` command line.
 
+When running tests with pytest-xdist and ``idf,espemu``, workers can use the same compiled firmware. Give parallel DUTs separate paths for their generated flash images so they don't overwrite each other's files. For example, with one DUT per test, add this fixture to ``conftest.py``:
+
+.. code:: python
+
+   import pytest
+
+
+   @pytest.fixture
+   def espemu_image_path(tmp_path):
+       return str(tmp_path / 'flash.bin')
+
+If tests persist eFuses, give each parallel DUT its own ``espemu_efuse_path`` as well. The emulator writes that file back on exit.
+
 *****************
  Arduino Options
 *****************

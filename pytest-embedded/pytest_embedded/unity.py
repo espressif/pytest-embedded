@@ -4,10 +4,8 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from copy import deepcopy
-from functools import reduce
 from pathlib import Path
-from typing import Any, AnyStr, NamedTuple
-from xml.sax.saxutils import escape
+from typing import Any, AnyStr, NamedTuple, TypedDict
 
 import pytest
 
@@ -66,12 +64,9 @@ def escape_illegal_xml_chars(s: str) -> str:
     return ILLEGAL_XML_CHAR_REGEX.sub('', s)
 
 
-def escape_dict_value(d: dict[str, Any]) -> dict[str, str]:
-    escaped_dict = {}
-    for k, v in d.items():
-        escaped_dict[k] = escape(str(v))
-
-    return escaped_dict
+def _xml_attributes(attrs: dict[str, Any]) -> dict[str, str]:
+    # ElementTree escapes XML metacharacters when it serializes the element.
+    return {key: str(value) for key, value in attrs.items()}
 
 
 class TestFormat(enum.Enum):
@@ -125,23 +120,18 @@ class TestCase:
 
         child = None
         if self.result == 'FAIL':
-            child = ET.Element('failure', attrib=escape_dict_value(sub_attrs))
-            if text:
-                child.text = escape(text)
+            child = ET.Element('failure', attrib=_xml_attributes(sub_attrs))
         elif self.result == 'IGNORE':
-            child = ET.Element('skipped', attrib=escape_dict_value(sub_attrs))
-            if text:
-                child.text = escape(text)
-        else:
-            if sub_attrs or text:
-                child = ET.Element('system-out', attrib=escape_dict_value(sub_attrs))
-                if text:
-                    child.text = escape(text)
+            child = ET.Element('skipped', attrib=_xml_attributes(sub_attrs))
+        elif sub_attrs or text:
+            child = ET.Element('system-out', attrib=_xml_attributes(sub_attrs))
 
         attrs = deepcopy(self.attrs)
         attrs['name'] = self.name
-        testcase = ET.Element('testcase', attrib=escape_dict_value(attrs))
+        testcase = ET.Element('testcase', attrib=_xml_attributes(attrs))
         if child is not None:
+            if text:
+                child.text = text
             testcase.append(child)
 
         self._xml = testcase
@@ -207,7 +197,7 @@ class TestSuite:
         attrs = deepcopy(self.attrs)
         attrs['name'] = self.name
 
-        testsuite = ET.Element('testsuite', attrib=escape_dict_value(self.attrs))
+        testsuite = ET.Element('testsuite', attrib=_xml_attributes(self.attrs))
         if not self.testcases:
             raise ValueError('No test cases found!')
 
@@ -251,168 +241,141 @@ class TestSuite:
                             source = relative
                         paths.append(source)
                     case.set('app_path', '|'.join(paths))
-        with open(path, 'w') as fw:
+        with open(path, 'w', encoding='utf-8') as fw:
             fw.write(escape_illegal_xml_chars(ET.tostring(xml, encoding='unicode')))
 
 
-class JunitMerger:
-    SUB_JUNIT_FILENAME = 'dut.xml'
-    # multi-dut junit reports should be dut-[INDEX].xml
+JUNIT_REPORT_ID = '_pytest_embedded_junit_report_id'
 
+
+class JunitTestResult(TypedDict):
+    display_name: str | None
+    dut_xml: list[str]
+    attrs: dict[str, str]
+
+
+def _merge_dut_suites(suites: list[ET.Element]) -> ET.Element:
+    if len(suites) == 1:
+        return suites[0]
+
+    merged_suite = ET.Element('testsuite')
+    testcases: dict[str, ET.Element] = {}
+    for suite in suites:
+        for testcase in suite.findall('testcase'):
+            name = testcase.get('name', '')
+            if name not in testcases:
+                testcases[name] = testcase
+                merged_suite.append(testcase)
+                continue
+
+            existing_testcase = testcases[name]
+            existing_app_paths = existing_testcase.get('app_path', '')
+            if (app_path := testcase.get('app_path')) and app_path not in existing_app_paths.split('|'):
+                existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
+            for tag in ('failure', 'error', 'skipped'):
+                for incoming in testcase.findall(tag):
+                    merged = existing_testcase.find(tag)
+                    if merged is None:
+                        existing_testcase.append(incoming)
+                        continue
+
+                    messages = [merged.get('message', ''), incoming.get('message', '')]
+                    if tag == 'skipped':
+                        messages = [message for message in messages if message]
+                        if text := '\n'.join(filter(None, (merged.text, incoming.text))):
+                            merged.text = text
+                    if messages:
+                        merged.set('message', '. '.join(messages))
+
+    for testcase in testcases.values():
+        if testcase.find('failure') is not None or testcase.find('error') is not None:
+            for skipped in testcase.findall('skipped'):
+                testcase.remove(skipped)
+
+    for attr, path in (
+        ('tests', 'testcase'),
+        ('failures', 'testcase/failure'),
+        ('errors', 'testcase/error'),
+        ('skipped', 'testcase/skipped'),
+    ):
+        merged_suite.set(attr, str(len(merged_suite.findall(path))))
+    return merged_suite
+
+
+class JunitMerger:
     def __init__(self, main_junit: str | None, unity_test_report_mode: str | None = None) -> None:
         self.junit_path = main_junit
         self.unity_test_report_mode = unity_test_report_mode or UnityTestReportMode.REPLACE.value
 
-        self._junit = None
-
-        self.failed = False
-
-    @property
-    def junit(self) -> ET.ElementTree:
-        if self._junit:
-            return self._junit
-
-        self._junit = ET.parse(self.junit_path)
-        return self._junit
-
     @staticmethod
-    def _int_add(*args) -> str:
-        return reduce(lambda a, b: str(int(a) + int(b)), args)
-
-    def _find_testcases(self, name: str) -> tuple[ET.Element | None, list[ET.Element]]:
-        root = self.junit.getroot()
+    def _index_testcases(
+        root: ET.Element,
+    ) -> tuple[dict[str, tuple[ET.Element, list[ET.Element]]], dict[ET.Element, int]]:
         suites = [root] if root.tag == 'testsuite' else list(root.findall('.//testsuite'))
+        parents: dict[str, tuple[ET.Element, list[ET.Element]]] = {}
+        test_counts: dict[ET.Element, int] = {}
         for suite in suites:
-            cases = [case for case in suite.findall('testcase') if case.attrib.get('name') == name]
-            if cases:
-                return suite, cases
-        return None, []
-
-    def apply_testcase_attrs(
-        self,
-        testcase_attrs: dict[tuple[str, str], dict[str, str]],
-        write: bool = True,
-    ) -> None:
-        if not self.junit_path or not testcase_attrs:
-            return
-
-        updated = False
-        for case in self.junit.getroot().findall('.//testcase'):
-            key = (case.attrib.get('classname', ''), case.attrib.get('name', ''))
-            if attrs := testcase_attrs.get(key):
-                case.attrib.update(attrs)
-                updated = True
-
-        if write and updated:
-            self.junit.write(self.junit_path)
+            cases = suite.findall('testcase')
+            test_counts[suite] = len(cases)
+            for case in cases:
+                properties = case.find('properties')
+                if properties is None:
+                    continue
+                marker = properties.find(f'property[@name="{JUNIT_REPORT_ID}"]')
+                if marker is not None:
+                    report_id = marker.attrib['value']
+                    if report_id in parents:
+                        # Pytest can emit several rows for one test (e.g. failure plus teardown error).
+                        test_counts[suite] -= 1
+                    parents.setdefault(report_id, (suite, []))[1].append(case)
+                    properties.remove(marker)
+                    if not len(properties):
+                        case.remove(properties)
+        return parents, test_counts
 
     def merge(
         self,
-        junit_files: list[str],
-        session_tempdir: str,
+        results: dict[str, JunitTestResult],
+        *,
         copy_parent_attrs: bool = False,
-        test_case_name_aliases: dict[str, str] | None = None,
-    ):
+    ) -> None:
         if not self.junit_path:
             return
 
-        # first round, merge the multi dut ones
-        test_case_dir_sub_junit_files = {}
-        for file in junit_files:
-            if os.path.dirname(file) not in test_case_dir_sub_junit_files:
-                test_case_dir_sub_junit_files[os.path.dirname(file)] = [file]
-            else:
-                test_case_dir_sub_junit_files[os.path.dirname(file)].append(file)
+        # LogXML writes the Python cases as UTF-8 before this hook runs.
+        with open(self.junit_path, encoding='utf-8') as report:
+            root = ET.fromstring(escape_illegal_xml_chars(report.read()))
+        parents, test_counts = self._index_testcases(root)
+        # Workers can finish in any order; each key contains the full nodeid followed by the worker ID.
+        for report_id, result in sorted(results.items()):
+            if report_id not in parents:
+                if result['dut_xml']:
+                    logging.warning('Cannot find Python testcase for Unity result %s', report_id)
+                continue
 
-        _merged_multi_dut_junit_files = []
-        for _dir, _junit_files in test_case_dir_sub_junit_files.items():
-            merged_dut_junit_filepath = os.path.join(_dir, self.SUB_JUNIT_FILENAME)
+            junit_parent, junit_cases = parents[report_id]
+            for case in junit_cases:
+                case.attrib.update(result['attrs'])
+            if not result['dut_xml']:
+                continue
 
-            # multi-dut, multi junit files
-            if len(_junit_files) > 1:
-                merged_testsuite = ET.Element('testsuite')
-                testcases = {}
-                for _junit_file in _junit_files:
-                    logging.debug(f'Merging {_junit_file} to {merged_dut_junit_filepath}')
-                    for testcase in ET.parse(_junit_file).getroot().findall('testcase'):
-                        name = testcase.get('name') or ''
-                        if name not in testcases:
-                            testcases[name] = testcase
-                            merged_testsuite.append(testcase)
-                            continue
-
-                        existing_testcase = testcases[name]
-                        existing_app_paths = existing_testcase.get('app_path', '')
-                        if (app_path := testcase.get('app_path')) and app_path not in existing_app_paths.split('|'):
-                            existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
-                        for tag in ('failure', 'error', 'skipped'):
-                            for incoming in testcase.findall(tag):
-                                merged = existing_testcase.find(tag)
-                                if merged is None:
-                                    existing_testcase.append(incoming)
-                                    continue
-
-                                messages = [merged.get('message', ''), incoming.get('message', '')]
-                                if tag == 'skipped':
-                                    messages = [message for message in messages if message]
-                                    if text := '\n'.join(filter(None, (merged.text, incoming.text))):
-                                        merged.text = text
-                                if messages:
-                                    merged.set('message', '. '.join(messages))
-
-                for testcase in testcases.values():
-                    if testcase.find('failure') is not None or testcase.find('error') is not None:
-                        for skipped in testcase.findall('skipped'):
-                            testcase.remove(skipped)
-
-                for attr, path in (
-                    ('tests', 'testcase'),
-                    ('failures', 'testcase/failure'),
-                    ('errors', 'testcase/error'),
-                    ('skipped', 'testcase/skipped'),
-                ):
-                    merged_testsuite.set(attr, str(len(merged_testsuite.findall(path))))
-                ET.ElementTree(merged_testsuite).write(merged_dut_junit_filepath)
-            # multi-dut, single junit file
-            elif _junit_files[0] != merged_dut_junit_filepath:
-                _junit_file = _junit_files[0]
-                logging.debug(f'Rename {_junit_file} to {merged_dut_junit_filepath}')
-                os.rename(_junit_file, merged_dut_junit_filepath)
-
-            _merged_multi_dut_junit_files.append(merged_dut_junit_filepath)
-
-        # second round, merge the test case junit report back to the main junit report
-        for file in _merged_multi_dut_junit_files:
-            logging.debug(f'Merging {file} to {self.junit_path}')
-            merging_xml = ET.parse(file)
-            merging_cases = merging_xml.findall('testcase')
-            merging_parent = merging_xml.getroot()
-
-            test_case_name = os.path.relpath(os.path.dirname(file), session_tempdir)
-            junit_parent, junit_cases = self._find_testcases(test_case_name)
-            if not junit_cases and test_case_name_aliases:
-                pytest_case_name = test_case_name_aliases.get(test_case_name)
-                if pytest_case_name:
-                    junit_parent, junit_cases = self._find_testcases(pytest_case_name)
-                    for case in junit_cases:
-                        case.attrib['name'] = test_case_name
-            if not junit_cases:
-                self.junit.write('debug.xml')
-                raise ValueError(f'Could\'t find test case {test_case_name}, dumped into "debug.xml" for debugging')
+            merging_parent = _merge_dut_suites([ET.fromstring(xml) for xml in result['dut_xml']])
 
             junit_case = junit_cases[0]
             junit_case_errors = sum(case.find('error') is not None for case in junit_cases)
             junit_case_failures = sum(case.find('failure') is not None for case in junit_cases)
             junit_case_skipped = sum(case.find('skipped') is not None for case in junit_cases)
-            junit_case_tests = max(1, junit_case_errors + junit_case_failures + junit_case_skipped)
+            test_counts[junit_parent] += int(merging_parent.attrib['tests']) - 1
+            junit_parent.set('tests', str(test_counts[junit_parent]))
 
             for case in junit_cases:
+                if result['display_name'] is not None:
+                    case.set('name', result['display_name'])
                 case.attrib['is_unity_case'] = '0'
-            if self.unity_test_report_mode == UnityTestReportMode.REPLACE.value:
-                for case in junit_cases:
+                if self.unity_test_report_mode == UnityTestReportMode.REPLACE.value:
                     junit_parent.remove(case)
 
-            for case in merging_cases:
+            for case in merging_parent.findall('testcase'):
                 case.attrib['is_unity_case'] = '1'
                 if copy_parent_attrs:
                     if parent_classname := junit_case.attrib.get('classname'):
@@ -423,23 +386,13 @@ class JunitMerger:
                         case.attrib['pytest_embedded_test_case'] = parent_test_name
                 junit_parent.append(case)
 
-            junit_parent.attrib['errors'] = self._int_add(
-                junit_parent.attrib['errors'], merging_parent.attrib['errors'], -junit_case_errors
-            )
-            junit_parent.attrib['failures'] = self._int_add(
-                junit_parent.attrib['failures'],
-                merging_parent.attrib['failures'],
-                -junit_case_failures,
-            )
-            junit_parent.attrib['skipped'] = self._int_add(
-                junit_parent.attrib['skipped'], merging_parent.attrib['skipped'], -junit_case_skipped
-            )
-            junit_parent.attrib['tests'] = self._int_add(
-                junit_parent.attrib['tests'], merging_parent.attrib['tests'], -junit_case_tests
-            )
+            for attr, replaced in (
+                ('errors', junit_case_errors),
+                ('failures', junit_case_failures),
+                ('skipped', junit_case_skipped),
+            ):
+                total = int(junit_parent.attrib[attr]) + int(merging_parent.attrib[attr]) - replaced
+                junit_parent.set(attr, str(total))
 
-            if int(junit_parent.attrib['failures']) > 0:
-                self.failed = True
-
-        self.junit.write(self.junit_path)
+        ET.ElementTree(root).write(self.junit_path, encoding='utf-8', xml_declaration=True)
         logging.debug(f'Merged junit report dumped to {os.path.realpath(self.junit_path)}')

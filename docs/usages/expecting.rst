@@ -147,7 +147,9 @@ Features:
 -  Automatically raises an :obj:`AssertionError` if any Unity test case fails.
 -  Generates a JUnit XML test report and merges it into the pytest report when ``--junitxml`` is used.
 
-When pytest-xdist is installed separately, reports created by ``pytest -n N`` workers are collected and merged into the controller's single ``--junitxml`` output. pytest-xdist is not a runtime dependency of pytest-embedded.
+Unity results are associated with the full pytest test ID, so tests with the same function or display name remain separate. If multiple DUTs in one test report the same Unity case name, those results are merged within that test.
+
+When pytest-xdist is installed separately, ``pytest -n N`` workers send their Unity reports to the controller for inclusion in its single ``--junitxml`` output. The controller does not need access to the workers' log directories. pytest-xdist is not a runtime dependency of pytest-embedded.
 
 .. code:: python
 

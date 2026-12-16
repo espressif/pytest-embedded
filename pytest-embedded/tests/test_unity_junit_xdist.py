@@ -103,7 +103,15 @@ def test_unity_junit_pass_fail_ignore(testdir, use_xdist, mode):
         assert all(case.get('classname') is None for case in unity_cases)
 
 
-def test_xdist_unity_junit_classnames_for_same_named_tests(testdir):
+@pytest.mark.parametrize(
+    'run_args',
+    [
+        ['-p', 'no:xdist'],
+        pytest.param(['-n', '1'], marks=xdist_only),
+        pytest.param(['-n', '2', '--dist=loadfile'], marks=xdist_only),
+    ],
+)
+def test_unity_junit_identity_for_same_named_tests(testdir, run_args):
     for module, unity_case in [('test_first', 'unity_first'), ('test_second', 'unity_second')]:
         _make_unity_module(
             testdir,
@@ -112,14 +120,207 @@ def test_xdist_unity_junit_classnames_for_same_named_tests(testdir):
             f'foo.c:1:{unity_case}:PASS\n-------------------\n1 Tests 0 Failures 0 Ignored\nOK\n',
         )
 
-    result = testdir.runpytest(*_run_args(True), '--dist=loadfile', '--junitxml=report.xml')
+    result = testdir.runpytest(*run_args, '--root-logdir=logs', '--junitxml=report.xml')
 
     result.assert_outcomes(passed=2)
-    _, cases = _junit_cases()
+    suite, cases = _junit_cases()
+    assert suite.get('tests') == '2'
+    distributed = '-n' in run_args
     assert sorted((case.get('name'), case.get('classname')) for case in cases) == [
-        ('unity_first', 'test_first'),
-        ('unity_second', 'test_second'),
+        ('unity_first', 'test_first' if distributed else None),
+        ('unity_second', 'test_second' if distributed else None),
     ]
+    assert sorted(
+        case.get('name') for path in Path('logs').rglob('dut.xml') for case in ET.parse(path).iter('testcase')
+    ) == ['unity_first', 'unity_second']
+
+
+@pytest.mark.parametrize('use_xdist', [False, pytest.param(True, marks=xdist_only)])
+def test_unity_junit_shared_display_name_within_module(testdir, use_xdist):
+    testdir.makeconftest(
+        """\
+import pytest
+
+@pytest.fixture
+def test_case_name(record_xml_attribute):
+    record_xml_attribute('name', 'shared')
+    return 'shared'
+"""
+    )
+    testdir.makepyfile(
+        test_shared="""\
+import pytest
+
+@pytest.mark.parametrize('app_path', ['first', 'second'], indirect=True)
+def test_shared(dut, app_path, record_property):
+    record_property('public_property', app_path)
+    dut.write(f'foo.c:1:unity_{app_path}:PASS\\n-------------------\\n1 Tests 0 Failures 0 Ignored\\nOK\\n')
+    dut.expect_unity_test_output()
+"""
+    )
+
+    result = testdir.runpytest(
+        *_run_args(use_xdist), '--junitxml=report.xml', '--junit-prefix=esp', '--unity-test-report-mode=merge'
+    )
+
+    result.assert_outcomes(passed=2)
+    suite, cases = _junit_cases()
+    assert suite.get('tests') == '2'
+    assert sorted((case.get('name'), Path(case.attrib['app_path']).name) for case in cases) == [
+        ('shared', 'first'),
+        ('shared', 'second'),
+        ('unity_first', 'first'),
+        ('unity_second', 'second'),
+    ]
+    python_cases = [case for case in cases if case.get('is_unity_case') == '0']
+    assert [case.get('classname') for case in python_cases] == ['esp.test_shared'] * 2
+    for case in python_cases:
+        assert [(prop.get('name'), prop.get('value')) for prop in case.findall('properties/property')] == [
+            ('public_property', Path(case.attrib['app_path']).name),
+        ]
+
+
+@xdist_only
+def test_unity_junit_dist_each_keeps_results_from_both_workers(testdir):
+    testdir.makepyfile(
+        """\
+def test_repeated_nodeid(dut, worker_id, record_property):
+    record_property('worker', worker_id)
+    dut.write(f'foo.c:1:unity_{worker_id}:PASS\\n-------------------\\n1 Tests 0 Failures 0 Ignored\\nOK\\n')
+    dut.expect_unity_test_output()
+"""
+    )
+
+    result = testdir.runpytest(
+        *_run_args(True), '--dist=each', '--junitxml=report.xml', '--unity-test-report-mode=merge'
+    )
+
+    result.assert_outcomes(passed=2)
+    suite, cases = _junit_cases()
+    assert suite.get('tests') == '2'
+    unity_cases = [case for case in cases if case.get('is_unity_case') == '1']
+    assert sorted(case.get('name') for case in unity_cases) == ['unity_gw0', 'unity_gw1']
+    assert {case.get('pytest_embedded_test_case') for case in unity_cases} == {'test_repeated_nodeid'}
+    parents = [case for case in cases if case.get('is_unity_case') == '0']
+    assert len(parents) == 2
+    assert sorted(
+        (prop.get('name'), prop.get('value')) for case in parents for prop in case.findall('properties/property')
+    ) == [('worker', 'gw0'), ('worker', 'gw1')]
+
+
+@pytest.mark.parametrize('use_xdist', [False, pytest.param(True, marks=xdist_only)])
+@pytest.mark.parametrize('mode', ['merge', 'replace'])
+def test_unity_junit_preserves_unrelated_python_cases_and_counts(testdir, use_xdist, mode):
+    _make_unity_module(testdir, 'test_device', 'test_device', PASSING_UNITY_OUTPUT)
+    testdir.makepyfile(
+        test_python="""\
+import pytest
+
+@pytest.fixture
+def bad_teardown():
+    yield
+    raise RuntimeError('Python teardown failed')
+
+def test_python_fails(record_property, bad_teardown):
+    record_property('origin', 'python')
+    pytest.fail('Python call failed')
+
+def test_python_passes():
+    pass
+
+@pytest.fixture
+def skip_in_setup():
+    pytest.skip('no device needed')
+
+def test_python_skips(skip_in_setup):
+    pass
+"""
+    )
+
+    result = testdir.runpytest(*_run_args(use_xdist), '--junitxml=report.xml', '--unity-test-report-mode', mode)
+
+    result.assert_outcomes(passed=2, failed=1, skipped=1, errors=1)
+    suite, cases = _junit_cases()
+    assert {key: suite.get(key) for key in ('tests', 'failures', 'errors', 'skipped')} == {
+        'tests': '5',
+        'failures': '1',
+        'errors': '1',
+        'skipped': '1',
+    }
+
+    python_cases = [case for case in cases if case.get('classname') == 'test_python']
+    assert sorted(case.get('name') for case in python_cases) == [
+        'test_python_fails',
+        'test_python_fails',
+        'test_python_passes',
+        'test_python_skips',
+    ]
+    assert all(case.get('is_unity_case') is None for case in python_cases)
+    for tag, message in [('failure', 'Python call failed'), ('error', 'Python teardown failed')]:
+        (case,) = [case for case in python_cases if case.find(tag) is not None]
+        assert message in case.find(tag).get('message')
+        assert case.get('file') == 'test_python.py'
+        assert [(prop.get('name'), prop.get('value')) for prop in case.findall('properties/property')] == [
+            ('origin', 'python'),
+        ]
+    (skipped,) = [case.find('skipped') for case in python_cases if case.get('name') == 'test_python_skips']
+    assert skipped.get('message') == 'no device needed'
+    assert sorted(case.get('name') for case in cases if case.get('is_unity_case') == '1') == [
+        'unity_pass_a',
+        'unity_pass_b',
+    ]
+    assert [case.get('name') for case in cases if case.get('is_unity_case') == '0'] == (
+        ['test_device'] if mode == 'merge' else []
+    )
+
+
+@xdist_only
+def test_xdist_xunit2_preserves_unicode_and_xml_characters(testdir):
+    testdir.makepyprojecttoml('[tool.pytest.ini_options]\njunit_family = "xunit2"\n')
+    testdir.makeconftest(
+        """\
+import pytest
+
+@pytest.fixture
+def test_case_name():
+    return 'Révision & Ω'
+
+def pytest_custom_unity_case_name(item, case_name):
+    return f'{case_name} <ready> & Ω'
+"""
+    )
+    testdir.makepyfile(
+        """\
+import pytest
+
+@pytest.mark.parametrize('variant', [0], ids=['rév & <A> [Ω]'])
+def test_unicode(dut, variant, record_property):
+    record_property('label', 'ready & <running> Ω')
+    dut.write(
+        'TEST(group, unity)literal &lt; plus <ready> & Ω\\n'
+        'foo.c:1::PASS\\n-------------------\\n1 Tests 0 Failures 0 Ignored\\nOK\\n'
+    )
+    dut.expect_unity_test_output()
+"""
+    )
+
+    result = testdir.runpytest(
+        *_run_args(True), '--junitxml=report.xml', '--junit-prefix=esp', '--unity-test-report-mode=merge'
+    )
+
+    result.assert_outcomes(passed=1)
+    suite, (parent, child) = _junit_cases()
+    assert suite.get('tests') == '1'
+    assert parent.get('classname', '').startswith('esp.')
+    assert parent.get('name') == 'Révision & Ω'
+    assert set(parent.attrib) == {'classname', 'name', 'time', 'is_unity_case'}
+    assert [(prop.get('name'), prop.get('value')) for prop in parent.findall('properties/property')] == [
+        ('label', 'ready & <running> Ω'),
+    ]
+    assert child.get('name') == 'unity <ready> & Ω'
+    assert child.get('classname') == parent.get('classname')
+    assert child.get('pytest_embedded_test_case') == parent.get('name')
+    assert child.findtext('system-out') == 'literal &lt; plus <ready> & Ω'
 
 
 @xdist_only
@@ -182,15 +383,21 @@ junit_path_relative_to_root = true
 junit_family = "xunit1"
 """
     )
+    testdir.makeconftest(
+        """\
+def pytest_custom_unity_case_name(item, case_name):
+    return 'renamed_' + case_name.removesuffix('_left').removesuffix('_right')
+"""
+    )
     dut0_output = """\
-TEST(group, unity_shared)foo.c:100::FAIL:First DUT failed
+TEST(group, unity_shared_left)foo.c:100::FAIL:First DUT failed <1
 TEST(group, unity_dut0)foo.c:101::PASS
 -------------------
 2 Tests 1 Failures 0 Ignored
 FAIL
 """
     dut1_output = """\
-TEST(group, unity_shared)foo.c:100::FAIL:Second DUT failed
+TEST(group, unity_shared_right)foo.c:100::FAIL:Second DUT failed & retry
 TEST(group, unity_dut1)foo.c:102::PASS
 -------------------
 2 Tests 1 Failures 0 Ignored
@@ -202,19 +409,17 @@ import pytest
 
 @pytest.mark.parametrize('count', [2], indirect=True)
 @pytest.mark.parametrize('app_path', [pytest.param({app_paths_arg!r}, id='multi')], indirect=True)
-def TEST_NAME(dut):
+def test_same_name(dut):
     dut[0].write({dut0_output!r})
     dut[1].write({dut1_output!r})
     dut[0].expect_unity_test_output()
     dut[1].expect_unity_test_output()
 """
-    testdir.makepyfile(test_one=body.replace('TEST_NAME', 'test_one'))
-    testdir.makepyfile(test_two=body.replace('TEST_NAME', 'test_two'))
+    testdir.makepyfile(test_one=body, test_two=body)
 
     result = testdir.runpytest(
-        '-n',
-        '2',
-        '--max-worker-restart=0',
+        *_run_args(True),
+        '--dist=loadfile',
         '--junitxml',
         'report.xml',
     )
@@ -225,15 +430,16 @@ def TEST_NAME(dut):
     assert len(unity_cases) == 6
     assert suite.get('tests') == '6'
     assert suite.get('failures') == '2'
-    for test_name in ('test_one[multi-2]', 'test_two[multi-2]'):
-        by_name = {case.get('name'): case for case in unity_cases if case.get('pytest_embedded_test_case') == test_name}
-        assert set(by_name) == {'unity_shared', 'unity_dut0', 'unity_dut1'}
-        assert by_name['unity_shared'].get('app_path') == 'components/first|components/second'
-        failure = by_name['unity_shared'].find('failure')
+    assert {case.get('pytest_embedded_test_case') for case in unity_cases} == {'test_same_name[multi-2]'}
+    for module_name in ('test_one', 'test_two'):
+        by_name = {case.get('name'): case for case in unity_cases if case.get('classname') == module_name}
+        assert set(by_name) == {'renamed_unity_shared', 'renamed_unity_dut0', 'renamed_unity_dut1'}
+        assert by_name['renamed_unity_shared'].get('app_path') == 'components/first|components/second'
+        failure = by_name['renamed_unity_shared'].find('failure')
         assert failure is not None
-        assert failure.get('message') == 'First DUT failed. Second DUT failed'
-        assert by_name['unity_dut0'].get('app_path') == 'components/first'
-        assert by_name['unity_dut1'].get('app_path') == 'components/second'
+        assert failure.get('message') == 'First DUT failed <1. Second DUT failed & retry'
+        assert by_name['renamed_unity_dut0'].get('app_path') == 'components/first'
+        assert by_name['renamed_unity_dut1'].get('app_path') == 'components/second'
 
 
 @xdist_only
@@ -263,6 +469,30 @@ def test_unity(dut):
     assert [(case.get('name'), case.get('pytest_embedded_test_case')) for case in cases] == [
         ('unity_case', 'test_unity[nested/app]')
     ]
+
+
+@pytest.mark.parametrize('use_xdist', [False, pytest.param(True, marks=xdist_only)])
+def test_unity_junit_only_second_dut_reports(testdir, use_xdist):
+    testdir.makepyfile(
+        """\
+import pytest
+
+@pytest.mark.parametrize('count', [2], indirect=True)
+def test_partial_dut_output(dut):
+    dut[1].testsuite.add_unity_test_cases('first.c:1:repeated:PASS\\nsecond.c:2:repeated:PASS')
+"""
+    )
+
+    result = testdir.runpytest(*_run_args(use_xdist), '--root-logdir=logs', '--junitxml=report.xml')
+
+    result.assert_outcomes(passed=1)
+    suite, cases = _junit_cases()
+    assert suite.get('tests') == '2'
+    assert [(case.get('name'), case.get('file'), case.get('line')) for case in cases] == [
+        ('repeated', 'first.c', '1'),
+        ('repeated', 'second.c', '2'),
+    ]
+    assert [path.name for path in Path('logs').rglob('dut*.xml')] == ['dut-1.xml']
 
 
 @xdist_only
@@ -423,12 +653,40 @@ def test_flaky(dut):
     )
 
     outcomes = result.parseoutcomes()
-    assert outcomes['failed'] == 1
+    assert outcomes['passed'] == 1
     assert outcomes['rerun'] == 1
     suite, cases = _junit_cases()
-    assert [case.get('name') for case in cases] == ['unity_pass', 'unity_fail', 'unity_ignore']
-    assert suite.get('tests') == '3'
-    assert suite.get('failures') == '1'
+    assert [case.get('name') for case in cases] == ['unity_pass_a', 'unity_pass_b']
+    assert suite.get('tests') == '2'
+    assert suite.get('failures') == '0'
+
+
+@pytest.mark.parametrize('use_xdist', [False, pytest.param(True, marks=xdist_only)])
+def test_unity_junit_rerun_without_unity_does_not_reuse_reports(testdir, use_xdist):
+    testdir.makepyfile(
+        """\
+from pathlib import Path
+
+import pytest
+
+def test_flaky(dut):
+    marker = Path('first-attempt')
+    if not marker.exists():
+        marker.touch()
+        dut.testsuite.add_unity_test_cases('foo.c:1:stale_unity:PASS')
+        pytest.fail('rerun without Unity output')
+"""
+    )
+
+    result = testdir.runpytest(*_run_args(use_xdist), '--reruns=1', '--junitxml=report.xml')
+
+    outcomes = result.parseoutcomes()
+    assert outcomes.get('passed') == outcomes.get('rerun') == 1
+    suite, cases = _junit_cases()
+    assert suite.get('tests') == '1'
+    # Some pytest versions retain a Python testcase for each attempt.
+    assert {case.get('name') for case in cases} == {'test_flaky'}
+    assert all(case.find('properties') is None for case in cases)
 
 
 @xdist_only
@@ -470,6 +728,32 @@ def test_xdist_without_junitxml(testdir):
     result = testdir.runpytest('-n', '2', '--max-worker-restart=0')
 
     result.assert_outcomes(passed=2)
+
+
+@xdist_only
+def test_xdist_unity_worker_xml_can_disappear_before_sessionfinish(testdir):
+    testdir.makeconftest(
+        """\
+from pathlib import Path
+
+import pytest
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session):
+    if hasattr(session.config, 'workerinput'):
+        for path in Path('worker-logs').rglob('dut.xml'):
+            path.unlink()
+"""
+    )
+    _make_unity_module(testdir, 'test_unity', 'test_unity', PASSING_UNITY_OUTPUT)
+
+    result = testdir.runpytest('-n', '1', '--root-logdir=worker-logs', '--junitxml=report.xml')
+
+    result.assert_outcomes(passed=1)
+    _, cases = _junit_cases()
+    assert [case.get('name') for case in cases] == ['unity_pass_a', 'unity_pass_b']
+    assert not list(Path('worker-logs').rglob('dut.xml'))
+    assert list(Path('worker-logs').rglob('dut.log'))
 
 
 @xdist_only
