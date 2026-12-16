@@ -146,6 +146,7 @@ Features:
 -  Parses individual Unity test cases, assertions, and summaries.
 -  Automatically raises an :obj:`AssertionError` if any Unity test case fails.
 -  Generates a JUnit XML test report and merges it into the pytest report when ``--junitxml`` is used.
+-  Records the effective target on each JUnit ``testcase`` as a ``target`` attribute when a target is known (detected chip, DUT/app target, or non-``auto`` ``target`` for target-enabled services), ``|``-joined in DUT order for multi-DUT runs. Like ``app_path``, this requires ``junit_family = "xunit1"``.
 
 .. code:: python
 

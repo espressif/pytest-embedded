@@ -42,6 +42,8 @@ SERVICE_LIB_NAMES = {
     'nuttx': f'{BASE_LIB_NAME}-nuttx',
 }
 
+TARGET_SERVICES = frozenset({'esp', 'idf', 'arduino'})
+
 FIXTURES_SERVICES = {
     'app': ['base', 'idf', 'qemu', 'espemu', 'arduino', 'nuttx'],
     'serial': ['serial', 'jtag', 'esp', 'idf', 'arduino', 'nuttx'],
@@ -139,6 +141,15 @@ def to_bytes(bytes_str: t.AnyStr, ending: t.AnyStr | None = None) -> bytes:
             return bytes_str + ending
 
     return bytes_str
+
+
+def dut_target(dut: t.Any) -> str | None:
+    """Return the chip a DUT ran on (detected serial chip, DUT target, or app target), or None."""
+    for obj in (getattr(dut, 'serial', None), dut, getattr(dut, 'app', None)):
+        target = getattr(obj, 'target', None)
+        if isinstance(target, str) and target and target != 'auto':
+            return target
+    return None
 
 
 def to_list(s: _T) -> list[_T]:
