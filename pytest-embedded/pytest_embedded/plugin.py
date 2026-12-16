@@ -5,6 +5,7 @@ import functools
 import gc
 import importlib
 import io
+import json
 import logging
 import multiprocessing
 import os
@@ -23,6 +24,7 @@ from _pytest.config import Config
 from _pytest.fixtures import (
     FixtureRequest,
 )
+from _pytest.junitxml import bin_xml_escape
 from _pytest.main import Session
 from _pytest.python import Function
 
@@ -48,14 +50,20 @@ from .dut_factory import (
     wokwi_gn,
 )
 from .log import MessageQueue, MessageQueueManager, PexpectProcess
-from .unity import JunitMerger, UnityCase, UnityCasesStashKey, UnityTestReportMode, escape_illegal_xml_chars
+from .unity import (
+    JUNIT_REPORT_ID,
+    JunitMerger,
+    JunitTestResult,
+    UnityCase,
+    UnityCasesStashKey,
+    UnityTestReportMode,
+)
 from .utils import (
     SERVICE_LIB_NAMES,
     ClassCliOptions,
     Meta,
     PackageNotInstalledError,
     UnknownServiceError,
-    find_by_suffix,
     relative_to_project_root,
     targets_to_marker,
     to_list,
@@ -646,7 +654,7 @@ def logfile_extension(request: FixtureRequest) -> str:
 
 
 @pytest.fixture(scope='session')
-def session_tempdir(request: FixtureRequest, session_root_logdir: str) -> str:
+def session_tempdir(session_root_logdir: str) -> str:
     """Session scoped temp dir for pytest-embedded"""
     _tmpdir = os.path.join(
         session_root_logdir,
@@ -654,8 +662,6 @@ def session_tempdir(request: FixtureRequest, session_root_logdir: str) -> str:
         utcnow_str(),
     )
     os.makedirs(_tmpdir, exist_ok=True)
-
-    request.config.stash[_session_tempdir_key] = _tmpdir
 
     return _tmpdir
 
@@ -778,20 +784,29 @@ def _stdout_lock():
 
 @pytest.fixture
 def test_case_tempdir(test_case_name: str, session_tempdir: str) -> str:
-    """Function scoped temp dir for pytest-embedded"""
-    return os.path.join(session_tempdir, test_case_name)
+    """Function scoped log directory, unique when a test case name is reused."""
+    path = os.path.normpath(os.path.join(session_tempdir, test_case_name))
+    try:
+        os.makedirs(path)
+    except FileExistsError:
+        # DUT output is appended to the log. Reusing the directory would let pexpect read
+        # the previous test (or attempt) before it receives any output from the current DUT.
+        return tempfile.mkdtemp(prefix=f'{os.path.basename(path)}-', dir=os.path.dirname(path))
+    return path
 
 
 @pytest.fixture
 @multi_dut_fixture
 def _meta(test_case_tempdir, port_target_cache, port_app_cache, logfile_extension, request: FixtureRequest) -> Meta:
     """function scoped _meta info"""
+    junit_reports = request.node.stash.setdefault(_dut_junit_reports_key, {}) if request.config.option.xmlpath else None
     return Meta(
         test_case_tempdir,
         port_target_cache,
         port_app_cache,
         logfile_extension,
         request.config.rootpath if _junit_path_relative_to_root(request.config) else None,
+        junit_reports=junit_reports,
     )
 
 
@@ -904,7 +919,14 @@ def app_path(request: FixtureRequest, test_file_path: str, record_xml_attribute)
         for i, path in enumerate(report_paths):
             if path and (relative := relative_to_project_root(path, request.config.rootpath)):
                 report_paths[i] = relative
-    record_xml_attribute('app_path', '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0])
+    report_app_path = '|'.join(path or '' for path in report_paths) if _COUNT > 1 else report_paths[0]
+    record_xml_attribute('app_path', report_app_path)
+    if (
+        hasattr(request.config, 'workeroutput')
+        and request.config.option.xmlpath
+        and request.config.getini('junit_family') in ('xunit1', 'legacy')
+    ):
+        request.node.stash.setdefault(_junit_testcase_attrs_key, {})['app_path'] = bin_xml_escape(report_app_path)
     return res
 
 
@@ -1411,8 +1433,9 @@ def unity_tester(dut: t.Union['IdfDut', tuple['IdfDut']]) -> t.Optional['CaseTes
 ##################
 _junit_merger_key = pytest.StashKey['JunitMerger']()
 _pytest_embedded_key = pytest.StashKey['PytestEmbedded']()
-_session_tempdir_key = pytest.StashKey['session_tempdir']()
-_junit_report_path_key = pytest.StashKey[str]()
+_dut_junit_reports_key = pytest.StashKey[dict[str, str]]()
+_junit_testcase_attrs_key = pytest.StashKey[dict[str, str]]()
+_XDIST_JUNIT_RESULTS_KEY = 'pytest_embedded_junit_results'
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
@@ -1433,8 +1456,6 @@ def pytest_configure(config: Config) -> None:
         config.option.xmlpath,
         config.getoption('unity_test_report_mode', UnityTestReportMode.REPLACE.value),
     )
-    config.stash[_junit_report_path_key] = config.option.xmlpath
-
     supported_targets_args = config.getoption('supported_targets', None)
     preview_targets_args = config.getoption('preview_targets', None)
     if supported_targets_args or preview_targets_args:
@@ -1477,6 +1498,8 @@ class PytestEmbedded:
         self.check_duplicates = check_duplicates
         self.prettify_junit_report = prettify_junit_report
         self.add_target_as_marker_with_amount = add_target_as_marker_with_amount
+        self._junit_results: dict[str, JunitTestResult] = {}
+        self._received_worker_results = False
 
     @staticmethod
     def _raise_dut_failed_cases_if_exists(duts: t.Iterable[Dut]) -> None:
@@ -1612,10 +1635,8 @@ class PytestEmbedded:
 
         self._raise_dut_failed_cases_if_exists(all_duts)  # type: ignore
 
-    def pytest_runtest_makereport(self, item: Function, call: pytest.CallInfo) -> None:
-        if call.when != 'call':
-            return
-
+    @staticmethod
+    def _name_unity_cases(item: Function) -> None:
         all_duts: list[Dut] = []
         if 'dut' in item.funcargs:
             all_duts.extend(dut for dut in to_list(item.funcargs['dut']) if isinstance(dut, Dut))
@@ -1633,23 +1654,59 @@ class PytestEmbedded:
                 cases.append(UnityCase(name, {'PASS': 'passed', 'FAIL': 'failed', 'IGNORE': 'skipped'}[case.result]))
         item.stash[UnityCasesStashKey] = cases
 
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item: Function, call: pytest.CallInfo):
+        if call.when == 'call':
+            self._name_unity_cases(item)
+
+        outcome = yield
+        if not item.config.option.xmlpath:
+            return
+
+        # JUnit's display attributes can be overridden and need not be unique. Pass the original
+        # identity through LogXML as a property; JunitMerger strips it from the finished report.
+        worker_id = getattr(item.config, 'workerinput', {}).get('workerid', '')
+        report_id = json.dumps((item.nodeid, worker_id))
+        report = outcome.get_result()
+        report.user_properties = [*report.user_properties, (JUNIT_REPORT_ID, report_id)]
+
+        if call.when == 'teardown':
+            dut_reports = item.stash.get(_dut_junit_reports_key, {})
+            attrs = item.stash.get(_junit_testcase_attrs_key, {})
+            # Each rerun gets fresh fixture data, including attempts that produce no Unity XML.
+            self._junit_results.pop(report_id, None)
+            if dut_reports or attrs:
+                test_case_name = item.funcargs.get('test_case_name')
+                display_name = None
+                if isinstance(test_case_name, str) and test_case_name != item.name:
+                    display_name = bin_xml_escape(test_case_name)
+                self._junit_results[report_id] = {
+                    'display_name': display_name,
+                    'dut_xml': [dut_reports[path] for path in sorted(dut_reports)],
+                    'attrs': dict(attrs),
+                }
+            dut_reports.clear()
+            attrs.clear()
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: t.Any) -> None:
+        workeroutput = getattr(node, 'workeroutput', {})
+        if results := workeroutput.get(_XDIST_JUNIT_RESULTS_KEY):
+            self._received_worker_results = True
+            self._junit_results.update(results)
+
     @pytest.hookimpl(trylast=True)  # combine all possible junit reports should be the last step
-    def pytest_sessionfinish(self, session: Session, exitstatus: int) -> None:
+    def pytest_sessionfinish(self, session: Session) -> None:
         modifier: JunitMerger = session.config.stash[_junit_merger_key]
-        _stash_session_tempdir = session.config.stash.get(_session_tempdir_key, None)
-        _stash_junit_report_path = session.config.stash.get(_junit_report_path_key, None)
-        if _stash_session_tempdir is not None:
-            modifier.merge(sorted(find_by_suffix('.xml', _stash_session_tempdir)), _stash_session_tempdir)
+        junit_path = modifier.junit_path
+        if not junit_path:
+            return
 
-        if _stash_junit_report_path:
-            # before we only modified the junit report generated by the unity test cases
-            # now we do it again to check the python test cases
-            with open(_stash_junit_report_path) as fr:
-                file_str = fr.read()
-            with open(_stash_junit_report_path, 'w') as fw:
-                fw.write(escape_illegal_xml_chars(file_str))
+        if hasattr(session.config, 'workeroutput'):
+            if self._junit_results:
+                session.config.workeroutput[_XDIST_JUNIT_RESULTS_KEY] = self._junit_results
+            return
 
-            if self.prettify_junit_report:
-                _prettify_xml(_stash_junit_report_path)
-
-        exitstatus = int(modifier.failed)  # True -> 1  False -> 0  # noqa
+        modifier.merge(self._junit_results, copy_parent_attrs=self._received_worker_results)
+        if self.prettify_junit_report:
+            _prettify_xml(junit_path)

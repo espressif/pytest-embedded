@@ -1,6 +1,8 @@
+import importlib.util
 import io
 import os
 import shutil
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ espemu_bin_required = pytest.mark.skipif(
     shutil.which('esp-emu') is None,
     reason='Please make sure esp-emu is installed and on PATH. See https://github.com/espressif/esp-emulator#install',
 )
+xdist_required = pytest.mark.skipif(importlib.util.find_spec('xdist') is None, reason='pytest-xdist is not installed')
 
 _CHIP_HELP = """
       --chip <CHIP>
@@ -100,6 +103,63 @@ def test_multi_count_espemu(testdir):
     )
 
     result.assert_outcomes(passed=1)
+
+
+@espemu_bin_required
+@xdist_required
+@pytest.mark.copy_fixture('unit_test_app_idf')
+def test_espemu_xdist_merges_firmware_unity_results(testdir):
+    testdir.makeconftest(
+        """\
+import pytest
+
+@pytest.fixture
+def espemu_image_path(tmp_path):
+    return str(tmp_path / 'flash.bin')
+"""
+    )
+    expected_cases = {'test_first': 'normal_case_pass', 'test_second': 'normal_case_pass_auto_reset'}
+    for module, case in expected_cases.items():
+        testdir.makepyfile(
+            **{
+                module: f"""\
+def test_on_espemu(dut, worker_id, record_property):
+    record_property('worker', worker_id)
+    dut.run_single_board_case({case!r}, timeout=10)
+"""
+            }
+        )
+
+    result = testdir.runpytest(
+        '-n',
+        '2',
+        '--dist=loadfile',
+        '--max-worker-restart=0',
+        '--embedded-services',
+        'idf,espemu',
+        '--app-path',
+        str(testdir.tmpdir / 'unit_test_app_idf'),
+        '--build-dir',
+        'build_esp32c3',
+        '--junitxml=report.xml',
+        '--unity-test-report-mode=merge',
+    )
+
+    result.assert_outcomes(passed=2)
+    suite = ET.parse('report.xml').getroot().find('testsuite')
+    assert suite is not None
+    assert (suite.get('tests'), suite.get('failures'), suite.get('errors')) == ('2', '0', '0')
+    unity_cases = suite.findall('testcase[@is_unity_case="1"]')
+    assert sorted((case.get('classname'), case.get('name')) for case in unity_cases) == sorted(expected_cases.items())
+    parents = suite.findall('testcase[@is_unity_case="0"]')
+    assert sorted((case.get('classname'), case.get('name')) for case in parents) == [
+        ('test_first', 'test_on_espemu'),
+        ('test_second', 'test_on_espemu'),
+    ]
+    assert {prop.get('value') for case in parents for prop in case.findall('properties/property[@name="worker"]')} == {
+        'gw0',
+        'gw1',
+    }
 
 
 @espemu_bin_required

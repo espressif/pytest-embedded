@@ -211,6 +211,7 @@ class Meta:
     port_app_cache: dict[str, str]
     logfile_extension: str = '.log'
     junit_project_root: Path | None = None
+    junit_reports: dict[str, str] | None = None
 
     def hit_port_target_cache(self, port: str, target: str) -> bool:
         if self.port_target_cache.get(port, None) == target:
