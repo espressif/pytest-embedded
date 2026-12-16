@@ -103,6 +103,25 @@ def test_unity_junit_pass_fail_ignore(testdir, use_xdist, mode):
         assert all(case.get('classname') is None for case in unity_cases)
 
 
+def test_xdist_unity_junit_classnames_for_same_named_tests(testdir):
+    for module, unity_case in [('test_first', 'unity_first'), ('test_second', 'unity_second')]:
+        _make_unity_module(
+            testdir,
+            module,
+            'test_same_name',
+            f'foo.c:1:{unity_case}:PASS\n-------------------\n1 Tests 0 Failures 0 Ignored\nOK\n',
+        )
+
+    result = testdir.runpytest(*_run_args(True), '--dist=loadfile', '--junitxml=report.xml')
+
+    result.assert_outcomes(passed=2)
+    _, cases = _junit_cases()
+    assert sorted((case.get('name'), case.get('classname')) for case in cases) == [
+        ('unity_first', 'test_first'),
+        ('unity_second', 'test_second'),
+    ]
+
+
 @xdist_only
 def test_xdist_custom_test_case_name_fixture(testdir):
     testdir.makeconftest(
