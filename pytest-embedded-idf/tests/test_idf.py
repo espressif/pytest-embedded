@@ -1198,3 +1198,31 @@ def test_idf_parametrize_invalid_params(testdir, copy_mock_esp_idf, monkeypatch)
         @idf_parametrize('', [])
         def test_func():
             pass
+
+
+def test_multi_dev_merge_data_target():
+    from pytest_embedded_idf.unity_tester import MultiDevRunTestManager
+
+    merged_dup = MultiDevRunTestManager.get_merge_data(
+        [
+            {'name': 'case_a', 'result': 'PASS', 'time': 1.0, 'app_path': '/a', 'target': 'esp32'},
+            {'name': 'case_a', 'result': 'PASS', 'time': 2.0, 'app_path': '/a', 'target': 'esp32'},
+        ]
+    )
+    assert merged_dup['target'] == 'esp32|esp32'
+
+    merged_partial = MultiDevRunTestManager.get_merge_data(
+        [
+            {'name': 'case_b', 'result': 'PASS', 'time': 1.0, 'app_path': '/a'},
+            {'name': 'case_b', 'result': 'PASS', 'time': 1.5, 'app_path': '/b', 'target': 'esp32s3'},
+        ]
+    )
+    assert merged_partial['target'] == '|esp32s3'
+
+    merged_none = MultiDevRunTestManager.get_merge_data(
+        [
+            {'name': 'case_c', 'result': 'PASS', 'time': 1.0, 'app_path': '/a'},
+            {'name': 'case_c', 'result': 'PASS', 'time': 1.0, 'app_path': '/b'},
+        ]
+    )
+    assert 'target' not in merged_none

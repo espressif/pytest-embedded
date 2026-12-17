@@ -217,8 +217,19 @@ class TestSuite:
         self._xml = testsuite
         return self._xml
 
-    def dump(self, path: str, *, project_root: Path | None = None, build_path: str | None = None) -> None:
+    def dump(
+        self,
+        path: str,
+        *,
+        project_root: Path | None = None,
+        build_path: str | None = None,
+        target: str | None = None,
+    ) -> None:
         xml = self.to_xml()
+        if target:
+            for case in xml.findall('testcase'):
+                if not case.get('target'):
+                    case.set('target', target)
         # No root-relative setting: preserve raw file="../main/test.c" and absolute app_path.
         if project_root:
             for case in xml.findall('testcase'):
@@ -299,16 +310,19 @@ class JunitMerger:
             if len(_junit_files) > 1:
                 merged_testsuite = ET.Element('testsuite')
                 testcases = {}
+                testcase_targets: dict[str, list[str]] = {}
                 for _junit_file in _junit_files:
                     logging.debug(f'Merging {_junit_file} to {merged_dut_junit_filepath}')
                     for testcase in ET.parse(_junit_file).getroot().findall('testcase'):
                         name = testcase.get('name') or ''
                         if name not in testcases:
                             testcases[name] = testcase
+                            testcase_targets[name] = [testcase.get('target') or '']
                             merged_testsuite.append(testcase)
                             continue
 
                         existing_testcase = testcases[name]
+                        testcase_targets[name].append(testcase.get('target') or '')
                         existing_app_paths = existing_testcase.get('app_path', '')
                         if (app_path := testcase.get('app_path')) and app_path not in existing_app_paths.split('|'):
                             existing_testcase.set('app_path', '|'.join(filter(None, (existing_app_paths, app_path))))
@@ -327,7 +341,12 @@ class JunitMerger:
                                 if messages:
                                     merged.set('message', '. '.join(messages))
 
-                for testcase in testcases.values():
+                for name, testcase in testcases.items():
+                    targets = testcase_targets[name]
+                    if any(targets):
+                        testcase.set('target', '|'.join(targets))
+                    elif 'target' in testcase.attrib:
+                        del testcase.attrib['target']
                     if testcase.find('failure') is not None or testcase.find('error') is not None:
                         for skipped in testcase.findall('skipped'):
                             testcase.remove(skipped)
@@ -370,6 +389,8 @@ class JunitMerger:
 
             for case in merging_cases:
                 case.attrib['is_unity_case'] = '1'
+                if 'target' not in case.attrib and (parent_target := junit_case.get('target')):
+                    case.set('target', parent_target)
                 junit_parent.append(case)
 
             junit_parent.attrib['errors'] = self._int_add(

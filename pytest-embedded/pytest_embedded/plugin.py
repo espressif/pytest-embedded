@@ -51,10 +51,12 @@ from .log import MessageQueue, MessageQueueManager, PexpectProcess
 from .unity import JunitMerger, UnityCase, UnityCasesStashKey, UnityTestReportMode, escape_illegal_xml_chars
 from .utils import (
     SERVICE_LIB_NAMES,
+    TARGET_SERVICES,
     ClassCliOptions,
     Meta,
     PackageNotInstalledError,
     UnknownServiceError,
+    dut_target,
     find_by_suffix,
     relative_to_project_root,
     targets_to_marker,
@@ -1322,16 +1324,22 @@ def _fixture_classes_and_options(
 ####################
 @pytest.fixture
 @multi_dut_fixture
-def app(_fixture_classes_and_options: ClassCliOptions) -> App:
+def app(_fixture_classes_and_options: ClassCliOptions, request: FixtureRequest) -> App:
     """A pytest fixture to gather information from the specified built binary folder"""
-    return app_fn(**locals())
+    res = app_fn(_fixture_classes_and_options=_fixture_classes_and_options)
+    request.node.stash.setdefault(_resolved_apps_key, []).append(res)
+    return res
 
 
 @pytest.fixture
 @multi_dut_generator_fixture
-def serial(_fixture_classes_and_options, msg_queue, app) -> t.Union['Serial', 'LinuxSerial'] | None:
+def serial(
+    _fixture_classes_and_options, msg_queue, app, request: FixtureRequest
+) -> t.Union['Serial', 'LinuxSerial'] | None:
     """A serial subprocess that could read/redirect/write"""
-    return serial_gn(**locals())
+    res = serial_gn(_fixture_classes_and_options=_fixture_classes_and_options, msg_queue=msg_queue, app=app)
+    request.node.stash.setdefault(_resolved_serials_key, []).append(res)
+    return res
 
 
 @pytest.fixture
@@ -1413,6 +1421,8 @@ _junit_merger_key = pytest.StashKey['JunitMerger']()
 _pytest_embedded_key = pytest.StashKey['PytestEmbedded']()
 _session_tempdir_key = pytest.StashKey['session_tempdir']()
 _junit_report_path_key = pytest.StashKey[str]()
+_resolved_apps_key = pytest.StashKey[list[App]]()
+_resolved_serials_key = pytest.StashKey[list[t.Any]]()
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
@@ -1613,13 +1623,17 @@ class PytestEmbedded:
         self._raise_dut_failed_cases_if_exists(all_duts)  # type: ignore
 
     def pytest_runtest_makereport(self, item: Function, call: pytest.CallInfo) -> None:
+        if call.when == 'setup':
+            self._record_target(item)
+            return
         if call.when != 'call':
             return
 
         all_duts: list[Dut] = []
         if 'dut' in item.funcargs:
             all_duts.extend(dut for dut in to_list(item.funcargs['dut']) if isinstance(dut, Dut))
-        all_duts.extend(DutFactory.get_all_duts())
+        factory_duts = DutFactory.get_all_duts()
+        all_duts.extend(factory_duts)
 
         cases: list[UnityCase] = []
         for dut in all_duts:
@@ -1632,6 +1646,61 @@ class PytestEmbedded:
                     case._xml.set('name', name)
                 cases.append(UnityCase(name, {'PASS': 'passed', 'FAIL': 'failed', 'IGNORE': 'skipped'}[case.result]))
         item.stash[UnityCasesStashKey] = cases
+
+        self._record_target(item, factory_duts)
+
+    @staticmethod
+    def _record_target(item: Function, factory_duts: t.Sequence[Dut] = ()) -> None:
+        record_xml_attribute = item.funcargs.get('record_xml_attribute')
+        if record_xml_attribute is None:
+            return
+
+        uses_embedded_fixture = any(name in item.fixturenames for name in ('dut', 'app', 'serial'))
+        if not uses_embedded_fixture and not factory_duts:
+            return
+
+        targets: list[str] = []
+        if uses_embedded_fixture:
+            raw_services = item.funcargs.get('_services')
+            services_list = list(raw_services) if isinstance(raw_services, tuple) else [raw_services or ()]
+            raw_target = item.funcargs.get('target')
+            options = list(raw_target) if isinstance(raw_target, (list, tuple)) else [raw_target]
+            raw_duts = item.funcargs['dut'] if 'dut' in item.funcargs else ()
+            duts = list(raw_duts) if isinstance(raw_duts, (list, tuple)) else [raw_duts]
+            raw_serials = (
+                item.funcargs['serial'] if 'serial' in item.funcargs else item.stash.get(_resolved_serials_key, ())
+            )
+            serials = list(raw_serials) if isinstance(raw_serials, (list, tuple)) else [raw_serials]
+            raw_apps = item.funcargs['app'] if 'app' in item.funcargs else item.stash.get(_resolved_apps_key, ())
+            apps = list(raw_apps) if isinstance(raw_apps, (list, tuple)) else [raw_apps]
+
+            for i in range(max(len(duts), len(serials), len(apps), len(services_list), len(options))):
+                resolved = dut_target(duts[i]) if i < len(duts) else None
+                if resolved is None and i < len(serials):
+                    val = getattr(serials[i], 'target', None)
+                    if isinstance(val, str) and val and val != 'auto':
+                        resolved = val
+                if resolved is None and i < len(apps):
+                    val = getattr(apps[i], 'target', None)
+                    if isinstance(val, str) and val and val != 'auto':
+                        resolved = val
+                if (
+                    resolved is None
+                    and i < len(services_list)
+                    and any(s in TARGET_SERVICES for s in services_list[i])
+                    and i < len(options)
+                    and isinstance(options[i], str)
+                    and options[i]
+                    and options[i] != 'auto'
+                ):
+                    resolved = options[i]
+                targets.append(resolved or '')
+
+        for dut in factory_duts:
+            targets.append(dut_target(dut) or '')
+
+        if any(targets):
+            record_xml_attribute('target', '|'.join(targets))
 
     @pytest.hookimpl(trylast=True)  # combine all possible junit reports should be the last step
     def pytest_sessionfinish(self, session: Session, exitstatus: int) -> None:

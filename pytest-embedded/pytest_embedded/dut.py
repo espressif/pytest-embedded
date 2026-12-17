@@ -11,7 +11,7 @@ import pexpect
 from .app import App
 from .log import MessageQueue, PexpectProcess
 from .unity import UNITY_SUMMARY_LINE_REGEX, TestSuite
-from .utils import Meta, _InjectMixinCls, remove_asci_color_code, to_bytes, to_list
+from .utils import Meta, _InjectMixinCls, dut_target, remove_asci_color_code, to_bytes, to_list
 
 
 class Dut(_InjectMixinCls):
@@ -60,6 +60,7 @@ class Dut(_InjectMixinCls):
                 junit_report,
                 project_root=self._meta.junit_project_root if self._meta else None,
                 build_path=self.app.binary_path,
+                target=dut_target(self),
             )
             logging.info(f'Created unity output junit report: {junit_report}')
 

@@ -18,7 +18,7 @@ from pytest_embedded.unity import (
     TestCase,
     TestSuite,
 )
-from pytest_embedded.utils import remove_asci_color_code
+from pytest_embedded.utils import dut_target, remove_asci_color_code
 
 if t.TYPE_CHECKING:
     from .dut import IdfDut
@@ -712,6 +712,8 @@ class _MultiDevTestDut:
             additional_attrs = raw_data_to_report[1]
 
             if log == _PRE_RUN_FAILURE_STR:
+                if target := dut_target(self.dut):
+                    additional_attrs['target'] = target
                 return additional_attrs
         else:
             log = str(raw_data_to_report)
@@ -722,6 +724,8 @@ class _MultiDevTestDut:
             attrs.update(additional_attrs)
 
         attrs.update({'app_path': self.dut.app.app_path})
+        if target := dut_target(self.dut):
+            attrs['target'] = target
 
         return attrs
 
@@ -799,6 +803,8 @@ class MultiDevRunTestManager:
                 if k == 'time':
                     time_attr = max(time_attr, float(val))
                     continue
+                if k == 'target':
+                    continue
 
                 if k not in output:
                     output[k] = [val]
@@ -812,6 +818,10 @@ class MultiDevRunTestManager:
                 output[k] = '|'.join(val)
             else:
                 output[k] = '<------------------->\n'.join(val)
+
+        targets = [attr.get('target', '') for attr in test_cases_attr]
+        if any(targets):
+            output['target'] = '|'.join(targets)
 
         output['time'] = time_attr
         output['name'] = ' <---> '.join(list(name_attr))
