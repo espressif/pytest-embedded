@@ -141,6 +141,20 @@ def to_bytes(bytes_str: t.AnyStr, ending: t.AnyStr | None = None) -> bytes:
     return bytes_str
 
 
+def dut_target(dut: t.Any) -> str | None:
+    """
+    The chip a DUT actually ran on: the detected serial chip, then the DUT's own target, then the app's.
+
+    Returns:
+        The target, or None if nothing more specific than "auto" is known.
+    """
+    for obj in (getattr(dut, 'serial', None), dut, getattr(dut, 'app', None)):
+        target = getattr(obj, 'target', None)
+        if isinstance(target, str) and target and target != 'auto':
+            return target
+    return None
+
+
 def to_list(s: _T) -> list[_T]:
     """
     Args:
