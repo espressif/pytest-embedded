@@ -262,20 +262,13 @@ class Wokwi(DuplicateStdoutPopen):
             )
             self.client.upload_file(binary_path.name, binary_path)
             chip_names.append(chip_name)
-            logging.info('Uploaded custom chip: %s', chip_name)
+            logging.debug('Uploaded custom chip: %s', chip_name)
         return chip_names
 
     def _start_serial_monitoring(self):
-        """Start monitoring serial output and forward to stdout and message queue."""
+        """Forward serial output to the message queue and Wokwi log."""
 
         def serial_callback(data: bytes):
-            # Write to stdout for live monitoring
-            try:
-                decoded = data.decode('utf-8', errors='replace')
-                print(decoded, end='', flush=True)
-            except Exception as e:
-                logging.debug(f'Error writing to stdout: {e}')
-
             # Write to log file if available
             try:
                 if hasattr(self, '_fw') and self._fw and not self._fw.closed:
@@ -343,7 +336,7 @@ class Wokwi(DuplicateStdoutPopen):
                     )
                 return diagram_json_path
 
-            logging.info('Ignoring legacy auto-generated diagram.json; generating a temporary diagram for this run.')
+            logging.debug('Ignoring legacy auto-generated diagram.json; generating a temporary diagram for this run.')
 
         generated_diagram = os.path.join(os.path.dirname(self._logfile), f'diagram.{self.app.target}.json')
         self.create_diagram_json(generated_diagram)
@@ -401,7 +394,7 @@ class Wokwi(DuplicateStdoutPopen):
             os.close(fd)
             raise
 
-        logging.info('Applied USB Serial JTAG interface override to diagram: %s', tmp_path)
+        logging.debug('Applied USB Serial JTAG interface override to diagram: %s', tmp_path)
         return tmp_path
 
     def _hard_reset(self):

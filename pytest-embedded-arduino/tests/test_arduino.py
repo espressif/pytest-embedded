@@ -69,6 +69,7 @@ def test_fast_flash_reflash(testdir, caplog):
         os.path.join(testdir.tmpdir, 'hello_world_arduino', 'build'),
         '--log-cli-level',
         'INFO',
+        '--log-level=DEBUG',
     )
 
     result.assert_outcomes(passed=1)

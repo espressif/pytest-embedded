@@ -187,7 +187,7 @@ class QemuApp(IdfApp):
         Create the image, if it doesn't exist.
         """
         if os.path.exists(self.image_path) and self.skip_regenerate_image:
-            logging.info(f'Using existing image: {self.image_path}')
+            logging.debug(f'Using existing image: {self.image_path}')
         else:
             try:
                 import esptool  # noqa

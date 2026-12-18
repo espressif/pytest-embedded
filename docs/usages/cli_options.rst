@@ -85,6 +85,11 @@ Options in the ``embedded`` group (plus ``--unity-test-report-mode``) configure 
       -  ``True``
       -  Enable or disable timestamp prefixes on live console log output.
 
+   -  -  ``--dut-stdout`` / ``--no-dut-stdout``
+      -  flag
+      -  ``embedded_dut_stdout`` (defaults to ``True``)
+      -  Show or hide live DUT output without changing saved DUT logs or ``dut.expect()``. An explicit flag overrides the ini setting.
+
    -  -  ``--logfile-extension``
       -  string
       -  ``".log"``

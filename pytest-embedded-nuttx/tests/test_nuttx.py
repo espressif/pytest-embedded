@@ -2,6 +2,16 @@ import os
 import shutil
 
 import pytest
+from pytest_embedded_nuttx.app import NuttxApp
+
+
+def test_missing_nuttx_app_logs_error_without_printing(tmp_path, caplog, capsys):
+    (tmp_path / 'unrelated.bin').touch()
+
+    NuttxApp(str(tmp_path))
+
+    assert 'App file not found' in caplog.text
+    assert capsys.readouterr().out == ''
 
 
 @pytest.mark.copy_fixture('hello_world_nuttx')

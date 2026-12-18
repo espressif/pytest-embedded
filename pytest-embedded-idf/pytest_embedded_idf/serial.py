@@ -50,13 +50,13 @@ class IdfSerial(EspSerial):
         elif self._meta and self._meta.hit_port_app_cache(self.port, self.app):
             if self.confirm_target_elf_sha256:
                 if self.is_target_flashed_same_elf():
-                    logging.info('Confirmed target elf file sha256 the same as your local one.')
+                    logging.debug('Confirmed target elf file sha256 the same as your local one.')
                     self.skip_autoflash = True
                 else:
-                    logging.info('target elf file is different from your local one. Flash the binary again.')
+                    logging.debug('target elf file is different from your local one. Flash the binary again.')
                     self.skip_autoflash = False
             else:
-                logging.info(
+                logging.debug(
                     'App is the same according to the session cache. '
                     'you can use flag "--confirm-target-elf-sha256" to make sure '
                     'that the target elf file is the same as your local one.'
@@ -74,7 +74,7 @@ class IdfSerial(EspSerial):
                 self.load_ram()
             elif self.app.is_linux_elf:
                 # Host Linux ELF (IDF_TARGET_LINUX); no flasher_args.json.
-                logging.info('Linux ELF-only build; skipping auto flash.')
+                logging.debug('Linux ELF-only build; skipping auto flash.')
                 super()._start()
             else:
                 self.flash()
@@ -172,6 +172,7 @@ class IdfSerial(EspSerial):
             _args.extend(['--baud', os.getenv('ESPBAUD', '921600')])
         _args.append('write-flash')
 
+        logging.info('Flashing %d image(s) to %s', len(app.flash_files), self.port)
         if self.erase_nvs:
             esptool.main(
                 [
@@ -202,6 +203,7 @@ class IdfSerial(EspSerial):
         _args.extend([*app.flash_args['write_flash_args'], *self._force_flag(app)])
 
         esptool.main(_args, esp=self.esp)
+        logging.info('Finished flashing %s', self.port)
 
         if self._meta:
             self._meta.set_port_app_cache(self.port, app)
@@ -297,7 +299,7 @@ class IdfSerial(EspSerial):
             True if the sha256 values are matched
         """
         if not self.app.elf_file:
-            logging.info("no elf file. Can't tell if the target flashed the same elf file or not. Assume as False")
+            logging.debug("no elf file. Can't tell if the target flashed the same elf file or not. Assume as False")
             return False
 
         flash_elf_sha256 = self.read_flash_elf_sha256()

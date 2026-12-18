@@ -61,7 +61,7 @@ class Dut(_InjectMixinCls):
                 project_root=self._meta.junit_project_root if self._meta else None,
                 build_path=self.app.binary_path,
             )
-            logging.info(f'Created unity output junit report: {junit_report}')
+            logging.debug(f'Created unity output junit report: {junit_report}')
 
     def write(self, s: AnyStr) -> None:
         """
