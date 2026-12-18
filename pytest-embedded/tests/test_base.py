@@ -1216,12 +1216,14 @@ def test_hidden_dut_log_paths_on_failure(pytester):
     )
 
     result.assert_outcomes(passed=1, failed=2, errors=2)
-    result.stdout.fnmatch_lines([
-        '*DUT log files: */test_setup/dut.log',
-        '*DUT log files: */test_teardown/custom-dut-*.txt',
-        '*DUT log files: */test_assertion/dut.log',
-        '*DUT log files: */test_timeout/dut.log',
-    ])
+    result.stdout.fnmatch_lines(
+        [
+            '*DUT log files: */test_setup/dut.log',
+            '*DUT log files: */test_teardown/custom-dut-*.txt',
+            '*DUT log files: */test_assertion/dut.log',
+            '*DUT log files: */test_timeout/dut.log',
+        ]
+    )
 
 
 @pytest.mark.parametrize(
@@ -1263,16 +1265,18 @@ def test_case_separators_and_color(pytester, monkeypatch, color, environment, ri
         assert f'\x1b[2m{rule}\x1b[0m' in output
     output = re.sub(r'\x1b\[[\d;]*m', '', output)
     assert output.count(f'\n\n{rule}\n') == 2
-    pytest.LineMatcher(output.splitlines()).fnmatch_lines([
-        rule,
-        '*::test_passes*',
-        '*INFO*Ready',
-        '*PASSED*',
-        rule,
-        '*::test_fails*',
-        '*WARNING*Simulated warning',
-        '*FAILED*',
-    ])
+    pytest.LineMatcher(output.splitlines()).fnmatch_lines(
+        [
+            rule,
+            '*::test_passes*',
+            '*INFO*Ready',
+            '*PASSED*',
+            rule,
+            '*::test_fails*',
+            '*WARNING*Simulated warning',
+            '*FAILED*',
+        ]
+    )
 
 
 @pytest.mark.skipif(not hasattr(pytest.Config, 'VERBOSITY_TEST_CASES'), reason='requires per-test verbosity')
