@@ -122,10 +122,10 @@ class PexpectProcess(pexpect.fdpexpect.fdspawn):
 
 def live_print_call(*args, msg_queue: MessageQueue | None = None, expect_returncode: int = 0, **kwargs):
     """
-    live print the `subprocess.Popen` process
+    Run a subprocess and forward its output to the DUT queue or logger.
 
     Args:
-        msg_queue: `MessageQueue` instance, would redirect to message queue instead of sys.stdout if specified
+        msg_queue: `MessageQueue` instance. When omitted, output is logged at DEBUG, or ERROR on failure.
         expect_returncode: expect return code. (Default 0). Would raise exception when return code is different
 
     Note:
@@ -137,12 +137,14 @@ def live_print_call(*args, msg_queue: MessageQueue | None = None, expect_returnc
     }
     default_kwargs.update(kwargs)
 
-    process = subprocess.Popen(*args, **default_kwargs)
-    while process.poll() is None:
-        if msg_queue:
-            msg_queue.put(process.stdout.read())
-        else:
-            print(to_str(process.stdout.read()))
+    with subprocess.Popen(*args, **default_kwargs) as process:
+        output, _ = process.communicate()
+        if output:
+            if msg_queue is not None:
+                msg_queue.put(output)
+            else:
+                level = logging.DEBUG if process.returncode == expect_returncode else logging.ERROR
+                logging.log(level, '%s', to_str(output).rstrip())
 
     if process.returncode != expect_returncode:
         raise subprocess.CalledProcessError(process.returncode, process.args)
@@ -211,7 +213,7 @@ class DuplicateStdoutPopen(subprocess.Popen):
                 }
             )
 
-            logging.info('Executing %s', ' '.join(cmd) if isinstance(cmd, list) else cmd)
+            logging.debug('Executing %s', ' '.join(cmd) if isinstance(cmd, list) else cmd)
             super().__init__(cmd, **kwargs)
         else:
             # For empty commands, initialize minimal subprocess.Popen attributes

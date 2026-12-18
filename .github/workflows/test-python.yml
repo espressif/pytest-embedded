@@ -147,6 +147,7 @@ jobs:
           pip install cryptography --prefer-binary
           pip install -r requirements.txt
           bash foreach.sh install
+          pip install "./pytest-embedded[rich]"
       - name: Check ports
         run: ls -la /dev/ttyUSB*
 

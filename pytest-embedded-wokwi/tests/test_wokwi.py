@@ -32,6 +32,20 @@ def test_target_specific_diagram_is_preferred(tmp_path):
     assert Wokwi._resolve_diagram(wokwi) == str(diagram)
 
 
+def test_serial_monitor_forwards_to_dut_without_printing(capsys):
+    payload = b'wokwi serial line\r\n'
+    queued = []
+    wokwi = SimpleNamespace(
+        client=SimpleNamespace(serial_monitor=lambda callback: callback(payload)),
+        _q=SimpleNamespace(put=queued.append),
+    )
+
+    Wokwi._start_serial_monitoring(wokwi)
+
+    assert queued == [payload]
+    assert capsys.readouterr().out == ''
+
+
 def test_default_diagram_is_generated_outside_app_path(tmp_path):
     wokwi, app_path, log_path = _diagram_resolver(tmp_path)
 

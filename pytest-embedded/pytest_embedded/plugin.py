@@ -10,21 +10,25 @@ import multiprocessing
 import os
 import shelve
 import subprocess
+import sys
 import tempfile
 import typing as t
 import warnings
 import xml.dom.minidom
 from collections import Counter
+from importlib.util import find_spec
 from operator import itemgetter
 
 import filelock
 import pytest
-from _pytest.config import Config
+from _pytest._code.code import ExceptionRepr
+from _pytest.config import Config, create_terminal_writer
 from _pytest.fixtures import (
     FixtureRequest,
 )
 from _pytest.main import Session
 from _pytest.python import Function
+from _pytest.terminal import TerminalReporter
 
 from . import hooks
 from .app import App
@@ -72,6 +76,8 @@ if t.TYPE_CHECKING:
 
 
 _T = t.TypeVar('_T')
+_dut_logfiles_key = pytest.StashKey[set[str]]()
+_color_output_key = pytest.StashKey[bool]()
 
 
 def _junit_path_relative_to_root(config: Config) -> bool:
@@ -80,6 +86,7 @@ def _junit_path_relative_to_root(config: Config) -> bool:
 
 
 def pytest_addoption(parser: pytest.Parser):
+    parser.addini('embedded_dut_stdout', 'Stream DUT output to stdout.', type='bool', default=True)
     parser.addini(
         'junit_path_relative_to_root',
         'Record JUnit app_path and Unity source file relative to the pytest root directory when inside it.',
@@ -93,6 +100,10 @@ def pytest_addoption(parser: pytest.Parser):
         default=None,
     )
     base_group = parser.getgroup('embedded')
+    base_group.addoption(
+        '--dut-stdout', dest='dut_stdout', action='store_true', default=None, help='Show live DUT output.'
+    )
+    base_group.addoption('--no-dut-stdout', dest='dut_stdout', action='store_false', help='Hide live DUT output.')
     base_group.addoption(
         '--count',
         default=1,
@@ -808,14 +819,21 @@ def dut_total():
 
 
 @pytest.fixture
+def _dut_logfiles(request: FixtureRequest) -> set[str]:
+    return request.node.stash.setdefault(_dut_logfiles_key, set())
+
+
+@pytest.fixture
 @multi_dut_fixture
-def _pexpect_logfile(test_case_tempdir, logfile_extension, dut_index, dut_total) -> str:
+def _pexpect_logfile(test_case_tempdir, logfile_extension, dut_index, dut_total, _dut_logfiles) -> str:
     if dut_total > 1:
         name = f'dut-{dut_index}'
     else:
         name = 'dut'
 
-    return os.path.join(test_case_tempdir, f'{name}{logfile_extension}')
+    logfile = os.path.join(test_case_tempdir, f'{name}{logfile_extension}')
+    _dut_logfiles.add(logfile)
+    return logfile
 
 
 @pytest.fixture
@@ -832,18 +850,23 @@ def with_timestamp(request: FixtureRequest) -> bool:
 
 
 @pytest.fixture
+def write_stdout(pytestconfig: Config) -> bool:
+    value = pytestconfig.getoption('dut_stdout')
+    return pytestconfig.getini('embedded_dut_stdout') if value is None else value
+
+
+@pytest.fixture
+def _color_output(pytestconfig: Config) -> bool:
+    return pytestconfig.stash[_color_output_key]
+
+
+@pytest.fixture
 @multi_dut_generator_fixture
 def _listener(
-    msg_queue, _pexpect_logfile, with_timestamp, dut_index, dut_total, _stdout_lock
+    msg_queue, _pexpect_logfile, with_timestamp, dut_index, dut_total, _stdout_lock, write_stdout, _color_output
 ) -> multiprocessing.Process:
     """
-    The listener would create a `_listen` process. The `_listen` process would get the string from the message queue,
-    and do two things together:
-
-    1. print the string to `sys.stdout`
-    2. write the string to `_pexpect_logfile`
-
-    A shared lock (_stdout_lock) is used to prevent interleaved output when multiple DUTs print simultaneously.
+    Record DUT output in `_pexpect_logfile` and optionally mirror it to stdout.
     """
     return _listener_gn(**locals())
 
@@ -1272,6 +1295,9 @@ def parametrize_fixtures(
     # common fixtures
     test_case_name,
     _meta,
+    _dut_logfiles,
+    write_stdout,
+    _color_output,
 ):
     set_parametrized_fixtures_cache(locals())
     return locals()
@@ -1419,7 +1445,14 @@ def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
     pluginmanager.add_hookspecs(hooks)
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: Config) -> None:
+    if os.environ.get('NO_COLOR') or find_spec('rich') is None:
+        config.option.color = 'no'
+    config.stash[_color_output_key] = (
+        config.getoption('color', 'no') != 'no' and create_terminal_writer(config).hasmarkup
+    )
+
     if config.getini('junit_app_path_relative_to_root') is not None:
         message = (
             'junit_app_path_relative_to_root is deprecated and ignored because junit_path_relative_to_root is set. '
@@ -1612,7 +1645,56 @@ class PytestEmbedded:
 
         self._raise_dut_failed_cases_if_exists(all_duts)  # type: ignore
 
-    def pytest_runtest_makereport(self, item: Function, call: pytest.CallInfo) -> None:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_protocol(self, item: Function) -> None:
+        config = item.config
+        terminal = config.pluginmanager.get_plugin('terminalreporter')
+        if not isinstance(terminal, TerminalReporter):
+            return
+        verbosity = config.getoption('verbose')
+        if hasattr(Config, 'VERBOSITY_TEST_CASES'):
+            verbosity = config.get_verbosity(Config.VERBOSITY_TEST_CASES)
+        if verbosity <= 0 and not (
+            config.pluginmanager.has_plugin('logging')
+            and (config.getini('log_cli') or config.getoption('log_cli_level', None))
+        ):
+            return
+
+        encoding = (getattr(sys.stdout, 'encoding', None) or '').lower().replace('-', '')
+        rule = '\u2500' if encoding == 'utf8' else '-'
+        header = rule * 24 if verbosity > 0 else f'{rule * 2} {item.nodeid} {rule * 2}'
+        if config.stash[_color_output_key]:
+            from rich.style import Style
+
+            style = Style(dim=True) if verbosity > 0 else Style(bold=True, color='cyan')
+            header = style.render(header)
+        terminal.ensure_newline()
+        terminal.write_line('')
+        terminal.write_line(header)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_report_teststatus(self, config: Config):
+        outcome = yield
+        result = outcome.get_result()
+        if result is not None and config.stash[_color_output_key]:
+            category, letter, word = result
+            if word in ('FAILED', 'ERROR'):
+                outcome.force_result((category, letter, (word, {'red': True, 'bold': True})))
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item: Function, call: pytest.CallInfo):
+        outcome = yield
+        report: pytest.TestReport = outcome.get_result()
+        if report.failed:
+            logfiles = [path for path in sorted(item.stash.get(_dut_logfiles_key, ())) if os.path.isfile(path)]
+            if logfiles:
+                message = 'DUT log files: ' + ', '.join(logfiles)
+                logging.error(message)
+                if isinstance(report.longrepr, ExceptionRepr):
+                    report.longrepr.addsection('DUT logs', message)
+                else:
+                    report.sections.append(('DUT logs', message))
+
         if call.when != 'call':
             return
 
