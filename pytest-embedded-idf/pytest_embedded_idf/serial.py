@@ -8,6 +8,7 @@ from typing import TextIO
 import esptool
 from pytest_embedded_serial_esp.serial import EspSerial
 
+from ._erase import monitor_rom_erase
 from .app import IdfApp
 
 
@@ -201,7 +202,8 @@ class IdfSerial(EspSerial):
 
         _args.extend([*app.flash_args['write_flash_args'], *self._force_flag(app)])
 
-        esptool.main(_args, esp=self.esp)
+        with monitor_rom_erase(self.esp, self.port) if '--no-stub' in _args else contextlib.nullcontext():
+            esptool.main(_args, esp=self.esp)
 
         if self._meta:
             self._meta.set_port_app_cache(self.port, app)
