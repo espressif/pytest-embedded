@@ -1,7 +1,7 @@
-# This license only applies to the telnetlib.py file under the current folder
-# This file is copied from the Python 3.12.6 source code
-# https://github.com/python/cpython/blob/3.12/Lib/telnetlib.py
-# For contributing history please refer to the original github page
+# This license applies only to pytest_embedded_jtag/_telnetlib/telnetlib.py.
+# Source: https://github.com/python/cpython/blob/v3.12.6/Lib/telnetlib.py
+# Changes: Removed the CPython deprecation warning, made sys.audit calls
+# optional on Python versions without it, and applied formatting and lint fixes.
 
 A. HISTORY OF THE SOFTWARE
 ==========================
