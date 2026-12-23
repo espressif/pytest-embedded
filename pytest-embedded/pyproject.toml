@@ -26,6 +26,9 @@ dependencies = [
     "filelock>=3.12.2"
 ]
 
+[project.optional-dependencies]
+rich = ["rich>=13.0"]
+
 [project.urls]
 homepage = "https://github.com/espressif/pytest-embedded"
 repository = "https://github.com/espressif/pytest-embedded"

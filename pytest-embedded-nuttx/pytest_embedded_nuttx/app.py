@@ -39,7 +39,7 @@ class NuttxApp(App):
         app_file, bootloader_file, merge_file = None, None, None
         vefuse_file = None
 
-        logging.info('Searching %s', str(search_path))
+        logging.debug('Searching %s', str(search_path))
         if not bin_files:
             logging.warning('No binary files found with pattern: %s', search_pattern)
 
@@ -47,20 +47,19 @@ class NuttxApp(App):
             file_name = str(file_path.stem)
             if 'vefuse' in file_name:
                 vefuse_file = file_path
-                logging.info('Virtual E-Fuse file: %s', vefuse_file.as_posix())
+                logging.debug('Virtual E-Fuse file: %s', vefuse_file.as_posix())
             if 'nuttx' in file_name:
                 if 'merged' in file_name:
                     merge_file = file_path
-                    logging.info('Merge file: %s', merge_file.as_posix())
+                    logging.debug('Merge file: %s', merge_file.as_posix())
                 else:
                     app_file = file_path
-                    logging.info('App file: %s', app_file.as_posix())
+                    logging.debug('App file: %s', app_file.as_posix())
             if 'mcuboot-' in file_name:
                 bootloader_file = file_path
-                logging.info('Bootloader file: %s', bootloader_file.as_posix())
+                logging.debug('Bootloader file: %s', bootloader_file.as_posix())
 
         if not app_file:
             logging.error('App file not found: %s', app_file)
-            print(bin_files)
 
         return app_file, bootloader_file, merge_file, vefuse_file

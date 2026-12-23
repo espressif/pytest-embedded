@@ -1,3 +1,4 @@
+import logging
 from typing import ClassVar
 
 import esptool
@@ -109,10 +110,10 @@ class NuttxSerial(EspSerial):
             self.flash_freq,
         ]
 
-        print(f'Flash files: {flash_files}')
-        print(f'Flash settings: {flash_settings}')
-        print(f'Virtual E-Fuse offset: {hex(virtual_efuse_offset)}')
-        print(f'MCUBoot primary slot offset: {hex(mcuboot_primary_slot_offset)}')
+        logging.debug('Flash files: %s', flash_files)
+        logging.debug('Flash settings: %s', flash_settings)
+        logging.debug('Virtual E-Fuse offset: %#x', virtual_efuse_offset)
+        logging.debug('MCUBoot primary slot offset: %#x', mcuboot_primary_slot_offset)
 
         esptool.main(
             [

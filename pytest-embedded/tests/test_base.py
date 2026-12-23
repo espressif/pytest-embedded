@@ -1113,6 +1113,18 @@ def test_duplicate_stdout_popen(testdir):
     result.assert_outcomes(passed=1)
 
 
+def test_live_print_call_without_dut_logs_failure(caplog, capsys):
+    import subprocess
+
+    from pytest_embedded.log import live_print_call
+
+    with pytest.raises(subprocess.CalledProcessError):
+        live_print_call([sys.executable, '-c', 'print("command failed"); raise SystemExit(1)'])
+
+    assert 'command failed' in caplog.messages
+    assert capsys.readouterr().out == ''
+
+
 def test_set_log_extension(testdir):
     testdir.makepyfile(r"""
         import pytest
@@ -1136,6 +1148,155 @@ def test_set_log_extension(testdir):
 
     txtfiles = list(Path(testdir.tmpdir).glob('**/dut*.txt'))
     assert [f.name for f in txtfiles] == ['dut-1.txt']
+
+
+@pytest.mark.parametrize(
+    ('capture', 'setting', 'flags', 'visible'),
+    [
+        ('-s', True, ('--no-dut-stdout',), False),
+        ('--capture=fd', True, ('--no-dut-stdout',), False),
+        ('--capture=sys', True, ('--no-dut-stdout',), False),
+        ('-s', False, (), False),
+        ('--capture=fd', False, (), False),
+        ('-s', False, ('--dut-stdout',), True),
+        ('-s', True, (), True),
+    ],
+)
+def test_dut_stdout(pytester, capture, setting, flags, visible):
+    pytester.makeini(f'[pytest]\nembedded_dut_stdout = {setting}')
+    pytester.makepyfile(r"""
+        from pathlib import Path
+        from pytest_embedded.dut_factory import DutFactory
+
+        def test_serial(dut):
+            for device, source in ((dut, b'fixture'), (DutFactory.create(), b'factory')):
+                payload = b'RAW_SERIAL_' + source + b'\xff\r\n'
+                device.write(payload)
+                device.expect_exact(payload, timeout=3)
+                assert Path(device.logfile).read_bytes() == payload
+    """)
+
+    result = pytester.runpytest_subprocess(capture, '-rP', '--logfile-extension=.log', *flags)
+
+    result.assert_outcomes(passed=1)
+    assert ('RAW_SERIAL_fixture' in result.stdout.str()) == visible
+    assert ('RAW_SERIAL_factory' in result.stdout.str()) == visible
+
+
+def test_hidden_dut_log_paths_on_failure(pytester):
+    pytester.makepyfile(r"""
+        import pytest
+        from pytest_embedded.dut_factory import DutFactory
+
+        @pytest.fixture
+        def setup_failure(dut):
+            raise AssertionError('setup failed')
+
+        @pytest.fixture
+        def teardown_failure():
+            DutFactory.create()
+            yield
+            raise AssertionError('teardown failed')
+
+        def test_setup(setup_failure):
+            pass
+
+        def test_assertion(dut):
+            assert False, 'call failed'
+
+        def test_timeout(dut):
+            dut.expect_exact('not sent', timeout=0.1)
+
+        def test_teardown(teardown_failure):
+            pass
+    """)
+
+    result = pytester.runpytest_subprocess(
+        '--no-dut-stdout', '--logfile-extension=.log', '--color=no', '--tb=short', '--show-capture=no', '-s'
+    )
+
+    result.assert_outcomes(passed=1, failed=2, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            '*DUT log files: */test_setup/dut.log',
+            '*DUT log files: */test_teardown/custom-dut-*.txt',
+            '*DUT log files: */test_assertion/dut.log',
+            '*DUT log files: */test_timeout/dut.log',
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ('color', 'environment', 'rich_available', 'styled'),
+    [
+        ('no', {'FORCE_COLOR': '1'}, True, False),
+        ('yes', {'NO_COLOR': '1'}, True, False),
+        ('yes', {}, False, False),
+        ('yes', {}, True, True),
+        ('auto', {'FORCE_COLOR': '1'}, True, True),
+        ('auto', {'PYTHONIOENCODING': 'ascii'}, True, False),
+    ],
+)
+def test_case_separators_and_color(pytester, monkeypatch, color, environment, rich_available, styled):
+    for name in ('NO_COLOR', 'FORCE_COLOR', 'PY_COLORS', 'PYTHONIOENCODING'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    if not rich_available:
+        pytester.makeconftest("import sys\nsys.modules['rich'] = None")
+    pytester.makepyfile("""
+        import logging
+
+        def test_passes():
+            logging.info('Ready')
+
+        def test_fails():
+            logging.warning('Simulated warning')
+            assert False, 'Simulated failure'
+    """)
+
+    result = pytester.runpytest_subprocess('-v', f'--color={color}', '--log-cli-level=INFO', '--tb=short')
+
+    result.assert_outcomes(passed=1, failed=1)
+    output = result.stdout.str()
+    assert ('\x1b[' in output + result.stderr.str()) == styled
+    rule = ('-' if environment.get('PYTHONIOENCODING') == 'ascii' else '\u2500') * 24
+    if styled:
+        assert f'\x1b[2m{rule}\x1b[0m' in output
+    output = re.sub(r'\x1b\[[\d;]*m', '', output)
+    assert output.count(f'\n\n{rule}\n') == 2
+    pytest.LineMatcher(output.splitlines()).fnmatch_lines(
+        [
+            rule,
+            '*::test_passes*',
+            '*INFO*Ready',
+            '*PASSED*',
+            rule,
+            '*::test_fails*',
+            '*WARNING*Simulated warning',
+            '*FAILED*',
+        ]
+    )
+
+
+@pytest.mark.skipif(not hasattr(pytest.Config, 'VERBOSITY_TEST_CASES'), reason='requires per-test verbosity')
+def test_case_separators_name_the_case_with_compact_live_logging(pytester):
+    pytester.makepyfile('def test_passes(): pass')
+
+    result = pytester.runpytest_subprocess('-o', 'verbosity_test_cases=0', '--log-cli-level=INFO', '--color=no')
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(['\u2500\u2500 *::test_passes \u2500\u2500'])
+
+
+def test_case_separators_leave_quiet_output_compact(pytester):
+    pytester.makepyfile('def test_passes(): pass')
+
+    result = pytester.runpytest_subprocess('-q', '--color=no')
+
+    result.assert_outcomes(passed=1)
+    assert '\u2500' * 24 not in result.stdout.str()
+    assert not re.search(r'^(?:\u2500\u2500|--) .*::test_passes ', result.stdout.str(), re.MULTILINE)
 
 
 def test_duplicate_case_name(testdir, capsys):

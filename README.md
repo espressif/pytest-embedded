@@ -66,6 +66,12 @@ test_basic.py 2022-01-01 12:34:56 this would be redirected
 
 The `print` line is also duplicated to console output.
 
+## Test output
+
+Live DUT output is on by default. Use `--no-dut-stdout` to hide it, or set `embedded_dut_stdout = false` in `pytest.ini` and override it for one run with `--dut-stdout`. The full DUT log is still written, `dut.expect()` works as before, and failures report the log path.
+
+Verbose runs (`-v`) and runs with live logging (`-o log_cli=true`) show separators between test cases. Install `pytest-embedded[rich]` for optional terminal color; use `--color=no` or `NO_COLOR=1` for plain text.
+
 ## Extra Services
 
 You can activate more services with `pytest --embedded-services service[,service]` to enable extra fixtures and functionalities. These services are provided by several optional dependencies. You can install them via `pip` as well.

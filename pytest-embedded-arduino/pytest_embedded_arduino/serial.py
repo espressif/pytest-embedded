@@ -103,16 +103,16 @@ class ArduinoSerial(EspSerial):
 
         if self.fast_flash:
             if have_any_ref:
-                logging.info(
+                logging.debug(
                     'fast-flash: reflashing with references for %d/%d binaries',
                     sum(1 for d in diff_args if d != 'skip'),
                     len(diff_args),
                 )
             else:
                 diff_args = []
-                logging.info('fast-flash: no references found, performing full flash')
+                logging.debug('fast-flash: no references found, performing full flash')
         else:
-            logging.info('fast-flash: disabled, performing full flash')
+            logging.debug('fast-flash: disabled, performing full flash')
 
         diff_with = ['--diff-with', *diff_args] if diff_args else []
 

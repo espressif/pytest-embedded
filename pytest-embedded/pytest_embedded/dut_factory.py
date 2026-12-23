@@ -53,8 +53,21 @@ def set_stdout_lock(lock) -> None:
 
 
 def _listen(
-    q: MessageQueue, filepath: str, with_timestamp: bool = True, count: int = 1, total: int = 1, _stdout_lock=None
+    q: MessageQueue,
+    filepath: str,
+    with_timestamp: bool = True,
+    count: int = 1,
+    total: int = 1,
+    _stdout_lock=None,
+    write_stdout: bool = True,
+    color: bool = False,
 ) -> None:
+    prefix_style = None
+    if write_stdout and color:
+        from rich.style import Style
+
+        prefix_style = Style(dim=True)
+
     shall_add_prefix = True
     _pending = ''
     while True:
@@ -66,6 +79,9 @@ def _listen(
             fw.write(msg)
             fw.flush()
 
+        if not write_stdout:
+            continue
+
         _s = to_str(msg)
         if not _s:
             continue
@@ -76,6 +92,9 @@ def _listen(
 
         if with_timestamp:
             prefix = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + ' ' + prefix
+
+        if prefix and prefix_style:
+            prefix = prefix_style.render(prefix)
 
         if shall_add_prefix:
             _s = prefix + _s
@@ -95,7 +114,14 @@ def _listen(
 
 
 def _listener_gn(
-    msg_queue, _pexpect_logfile, with_timestamp, dut_index, dut_total, _stdout_lock=None
+    msg_queue,
+    _pexpect_logfile,
+    with_timestamp,
+    dut_index,
+    dut_total,
+    _stdout_lock=None,
+    write_stdout: bool = True,
+    _color_output: bool = False,
 ) -> multiprocessing.Process:
     os.makedirs(os.path.dirname(_pexpect_logfile), exist_ok=True)
     kwargs = {
@@ -103,6 +129,8 @@ def _listener_gn(
         'count': dut_index,
         'total': dut_total,
         '_stdout_lock': _stdout_lock,
+        'write_stdout': write_stdout,
+        'color': _color_output,
     }
 
     return _ctx.Process(
@@ -886,12 +914,20 @@ class DutFactory:
             logging.debug('You can get your custom DUT log file at the following path: %s.', _pexpect_logfile)
 
             _listener = _listener_gn(
-                msg_queue, _pexpect_logfile, True, DUT_GLOBAL_INDEX, DUT_GLOBAL_INDEX + 1, _stdout_lock=_STDOUT_LOCK
+                msg_queue,
+                _pexpect_logfile,
+                True,
+                DUT_GLOBAL_INDEX,
+                DUT_GLOBAL_INDEX + 1,
+                _stdout_lock=_STDOUT_LOCK,
+                write_stdout=PARAMETRIZED_FIXTURES_CACHE['write_stdout'],
+                _color_output=PARAMETRIZED_FIXTURES_CACHE['_color_output'],
             )
             layout.append(_listener)
 
             _pexpect_fr = _pexpect_fr_gn(_pexpect_logfile, _listener)
             layout.append(_pexpect_fr)
+            PARAMETRIZED_FIXTURES_CACHE['_dut_logfiles'].add(_pexpect_logfile)
 
             pexpect_proc = pexpect_proc_fn(_pexpect_fr)
 
