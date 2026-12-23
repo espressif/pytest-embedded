@@ -8,8 +8,7 @@ authors = [
     {name = "Fu Hanxi", email = "fuhanxi@espressif.com"},
 ]
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND Apache-2.0"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Framework :: Pytest",
