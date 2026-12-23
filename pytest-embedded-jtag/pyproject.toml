@@ -8,7 +8,7 @@ authors = [
     {name = "Fu Hanxi", email = "fuhanxi@espressif.com"},
 ]
 readme = "README.md"
-license = "MIT"
+license = "MIT AND Python-2.0.1"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Framework :: Pytest",
